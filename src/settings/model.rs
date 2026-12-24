@@ -330,34 +330,6 @@ pub fn pages() -> Vec<Page> {
                     toggle("taskbar", "enabled", |c| c.taskbar.enabled),
                 ),
                 row(
-                    k!("PixelPerch Start Menu"),
-                    k!("Floating glass Start Menu from the dock's Start button"),
-                    toggle("startmenu", "enabled", |c| c.startmenu.enabled),
-                ).apart(),
-                row(
-                    k!("Open Start Menu with Windows key"),
-                    k!("Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work"),
-                    toggle("startmenu", "intercept_win_key", |c| c.startmenu.intercept_win_key),
-                ),
-                row(
-                    k!("Start Menu alignment"),
-                    k!("Centered on screen, or aligned with the start of the dock"),
-                    Control::Choice {
-                        table: "startmenu",
-                        key: "align",
-                        options: &[("center", k!("Center")), ("start", k!("Start"))],
-                        get: |c| match c.startmenu.align {
-                            StartMenuAlign::Center => "center",
-                            StartMenuAlign::Start => "start",
-                        },
-                    },
-                ),
-                row(
-                    k!("Show recent items"),
-                    k!("Show recently opened apps and files below pinned apps"),
-                    toggle("startmenu", "show_recent", |c| c.startmenu.show_recent),
-                ),
-                row(
                     k!("Shape"),
                     k!("Hang from the edge like the notch, or float above it"),
                     Control::Choice {
@@ -537,6 +509,42 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Size"), k!("How thick the dock is"), slider("taskbar", "height", 32.0, 72.0, 2.0, "", |c| c.taskbar.height_dip())),
                 row(k!("Icon size"), k!("How large the app icons are"), slider("taskbar", "icons", 100.0, 150.0, 10.0, "%", |c| c.taskbar.icons.clamp(100.0, 150.0))),
                 row(k!("Gap from edge"), k!("Space between an island dock and the screen edge"), slider("taskbar", "gap", 0.0, 24.0, 1.0, "", |c| c.taskbar.gap.clamp(0.0, 24.0))),
+            ],
+        },
+        Page {
+            title: k!("Start Menu"),
+            glyph: '\u{E71D}', // AllApps 4-tile grid; present in both Win11 Fluent & Win10 MDL2
+            subtitle: k!("Floating glass Start Menu, pinned apps and search"),
+            colour: Rgba(0x1E, 0xA7, 0xFD, 0xFF),
+            rows: vec![
+                row(
+                    k!("PixelPerch Start Menu"),
+                    k!("Floating glass Start Menu from the dock's Start button"),
+                    toggle("startmenu", "enabled", |c| c.startmenu.enabled),
+                ),
+                row(
+                    k!("Open Start Menu with Windows key"),
+                    k!("Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work"),
+                    toggle("startmenu", "intercept_win_key", |c| c.startmenu.intercept_win_key),
+                ),
+                row(
+                    k!("Start Menu alignment"),
+                    k!("Centered on screen, or aligned with the start of the dock"),
+                    Control::Choice {
+                        table: "startmenu",
+                        key: "align",
+                        options: &[("center", k!("Center")), ("start", k!("Start"))],
+                        get: |c| match c.startmenu.align {
+                            StartMenuAlign::Center => "center",
+                            StartMenuAlign::Start => "start",
+                        },
+                    },
+                ).apart(),
+                row(
+                    k!("Show recent items"),
+                    k!("Show recently opened apps and files below pinned apps"),
+                    toggle("startmenu", "show_recent", |c| c.startmenu.show_recent),
+                ),
             ],
         },
         Page {
@@ -777,7 +785,24 @@ mod tests {
 
     #[test]
     fn startmenu_rows_edit_the_startmenu_section() {
-        let page = pages().into_iter().find(|p| p.title == "Taskbar").expect("Taskbar page");
+        let all = pages();
+        let taskbar_idx = all.iter().position(|p| p.title == "Taskbar").expect("Taskbar page");
+        let start_idx = all.iter().position(|p| p.title == "Start Menu").expect("Start Menu page");
+        assert_eq!(start_idx, taskbar_idx + 1, "Start Menu page sits right after Taskbar");
+
+        let taskbar_startmenu_keys: Vec<&str> = all[taskbar_idx]
+            .rows
+            .iter()
+            .filter_map(|r| match r.control {
+                Control::Toggle { table: "startmenu", key, .. }
+                | Control::Choice { table: "startmenu", key, .. } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert!(taskbar_startmenu_keys.is_empty(), "Taskbar page must not hold [startmenu] rows");
+
+        let page = &all[start_idx];
+        assert_eq!(page.glyph, '\u{E71D}');
         let keys: Vec<&str> = page
             .rows
             .iter()

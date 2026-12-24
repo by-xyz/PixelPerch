@@ -798,3 +798,5 @@ Show recent items	최근 항목 표시
 Show recently opened apps and files below pinned apps	고정된 앱 아래에 최근에 연 앱과 파일 표시
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows 키를 한 번 누르면 PixelPerch 시작 메뉴가 열립니다. Win+E, Win+D 및 기타 단축키는 그대로 작동합니다
 Start Menu alignment	시작 메뉴 정렬
+Start Menu	시작 메뉴
+Floating glass Start Menu, pinned apps and search	플로팅 글래스 시작 메뉴, 고정된 앱 및 검색

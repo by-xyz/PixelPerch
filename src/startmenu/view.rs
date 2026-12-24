@@ -458,8 +458,6 @@ impl HomeView {
         self.show_recent = cfg.show_recent;
         self.pinned_scroll = 0.0;
         self.all_apps_scroll = 0.0;
-        self.grouped.clear();
-        self.apps_generation = 0;
         self.hovered_all_apps = None;
         self.context_menu = None;
         self.item_bounds.clear();
@@ -469,11 +467,15 @@ impl HomeView {
         self.mode = HomeMode::Pinned;
         self.pinned_scroll = 0.0;
         self.all_apps_scroll = 0.0;
-        self.grouped.clear();
-        self.apps_generation = 0;
         self.hovered_all_apps = None;
         self.context_menu = None;
         self.item_bounds.clear();
+    }
+
+    pub fn on_shutdown(&mut self) {
+        self.on_close();
+        self.grouped.clear();
+        self.apps_generation = 0;
     }
 
     pub fn mode(&self) -> HomeMode {
@@ -870,8 +872,11 @@ impl HomeView {
 
         p.push_clip(viewport);
         let mut y = viewport.y - scroll;
-        let rows = self.grouped.clone();
-        for (row_idx, row) in rows.iter().enumerate() {
+        let hovered = self.hovered_all_apps;
+        let has_ctx = self.context_menu.is_some();
+        let pins = &self.pins;
+        let item_bounds = &mut self.item_bounds;
+        for (row_idx, row) in self.grouped.iter().enumerate() {
             match row {
                 AllAppsRow::Header(ch) => {
                     if y + ALL_APPS_HEADER_H >= viewport.y && y <= viewport.y + viewport.h {
@@ -890,7 +895,7 @@ impl HomeView {
                         let hit_r = clip_rect(r, viewport);
                         if hit_r.h > 0.0 {
                             hits.push(HomeHit { rect: hit_r, kind: HomeHitKind::LaunchAllApp(row_idx), hoverable: true });
-                            self.item_bounds.push(ItemBounds { rect: hit_r, kind: RightClickSource::AllApp(row_idx) });
+                            item_bounds.push(ItemBounds { rect: hit_r, kind: RightClickSource::AllApp(row_idx) });
                         }
 
                         let icon_key = pins::app_pin_entry(&app.id);
@@ -907,8 +912,8 @@ impl HomeView {
                         }
 
                         let mut right_x = r.x + r.w - 8.0;
-                        if self.hovered_all_apps == Some(row_idx) && self.context_menu.is_none() {
-                            let is_pinned = self.pins.contains(&icon_key);
+                        if hovered == Some(row_idx) && !has_ctx {
+                            let is_pinned = pins.contains(&icon_key);
                             let label = if is_pinned { tr("Unpin") } else { tr("Pin") };
                             let glyph = if is_pinned { GLYPH_UNPIN } else { GLYPH_PIN };
                             let pill_w = (p.text_width(label, &pill_st).ceil() + 30.0).max(58.0);

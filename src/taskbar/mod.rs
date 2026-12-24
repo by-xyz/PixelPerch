@@ -1496,6 +1496,7 @@ impl Host {
                                 anchor: bar.part_on_screen(BarHit::Start),
                                 side: Some(bar.side),
                                 close_only: false,
+                                from_dock: true,
                             }));
                         }
                         StartClick::ClosePixelPerch => {
@@ -1505,6 +1506,7 @@ impl Host {
                                 anchor: None,
                                 side: None,
                                 close_only: true,
+                                from_dock: true,
                             }));
                         }
                         StartClick::OpenWindows => winwatch::open_start(),

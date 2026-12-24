@@ -172,6 +172,7 @@ Fit
 Fitted to its apps, or along the whole edge like Windows' taskbar
 Floating
 Floating glass Start Menu from the dock's Start button
+Floating glass Start Menu, pinned apps and search
 Floating shape only
 Fog
 Folder
@@ -555,6 +556,7 @@ Space
 Space between an island dock and the screen edge
 Speakers
 Start
+Start Menu
 Start Menu alignment
 Start at the top and add below, or centred along the side
 Start button

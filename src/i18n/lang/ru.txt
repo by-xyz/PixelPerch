@@ -798,3 +798,5 @@ Show recent items	Показывать недавние элементы
 Show recently opened apps and files below pinned apps	Показывать недавно открытые приложения и файлы под закреплёнными
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Одиночное нажатие Windows открывает меню «Пуск» PixelPerch; Win+E, Win+D и другие сочетания продолжают работать
 Start Menu alignment	Выравнивание меню «Пуск»
+Start Menu	Меню «Пуск»
+Floating glass Start Menu, pinned apps and search	Плавающее стеклянное меню «Пуск», закреплённые приложения и поиск

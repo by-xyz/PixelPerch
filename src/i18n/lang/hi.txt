@@ -798,3 +798,5 @@ Show recent items	हाल के आइटम दिखाएं
 Show recently opened apps and files below pinned apps	पिन किए गए ऐप्स के नीचे हाल ही में खोले गए ऐप और फ़ाइलें दिखाएं
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows कुंजी एक बार दबाने पर PixelPerch स्टार्ट मेन्यू खुलता है; Win+E, Win+D और अन्य शॉर्टकट काम करते रहते हैं
 Start Menu alignment	स्टार्ट मेन्यू संरेखण
+Start Menu	स्टार्ट मेनू
+Floating glass Start Menu, pinned apps and search	फ़्लोटिंग ग्लास स्टार्ट मेनू, पिन किए गए ऐप्स और खोज

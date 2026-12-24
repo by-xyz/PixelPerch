@@ -798,3 +798,5 @@ Show recent items	Son öğeleri göster
 Show recently opened apps and files below pinned apps	Sabitlenen uygulamaların altında son açılan uygulama ve dosyaları göster
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows tuşuna tek dokunuş PixelPerch Başlat Menüsünü açar; Win+E, Win+D ve diğer kısayollar çalışmaya devam eder
 Start Menu alignment	Başlat Menüsü hizalaması
+Start Menu	Başlat Menüsü
+Floating glass Start Menu, pinned apps and search	Yüzen cam Başlat Menüsü, sabitlenmiş uygulamalar ve arama

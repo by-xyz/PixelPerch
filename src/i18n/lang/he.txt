@@ -799,3 +799,5 @@ Show recent items	הצג פריטים אחרונים
 Show recently opened apps and files below pinned apps	הצג אפליקציות וקבצים שנפתחו לאחרונה מתחת לאפליקציות המוצמדות
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	לחיצה בודדת על מקש Windows פותחת את תפריט התחל של PixelPerch; Win+E, Win+D וקיצורים אחרים ממשיכים לעבוד
 Start Menu alignment	יישור תפריט התחל
+Start Menu	תפריט התחל
+Floating glass Start Menu, pinned apps and search	תפריט התחל צף מזכוכית, אפליקציות מוצמדות וחיפוש

@@ -4,17 +4,18 @@
 //! UI thread cannot delay keystrokes or cause Windows to drop the hook. When
 //! `VK_LWIN`/`VK_RWIN` is tapped alone (no other key pressed — including
 //! `VK_NOTHING` injected by `taskbar::numkeys` for `Win+1..9` — and no
-//! `Ctrl`/`Alt`/`Shift` held), `VK_NOTHING (0xE8)` is injected down+up right
-//! before forwarding the `Win` key-UP to suppress Windows' native Start Menu
+//! `Ctrl`/`Alt`/`Shift` held), `VK_NOTHING (0xE8)` is sent in one atomic
+//! `SendInput` batch followed by a synthetic extended `Win` key-UP while
+//! swallowing the physical `Win` key-UP, suppressing Windows' native Start Menu
 //! without ever leaving `Win` stuck down.
 
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP,
@@ -41,7 +42,8 @@ pub struct KeyEvent {
 pub enum WinKeyAction {
     /// Forward the key unchanged.
     Pass,
-    /// Inject `VK_NOTHING` down+up, post a Start Menu toggle, and forward the `Win` key-UP.
+    /// Swallow the physical `Win` key-UP, inject an atomic
+    /// `[VK_NOTHING DOWN, VK_NOTHING UP, win_vk UP]` batch, and toggle Start Menu.
     SuppressAndToggle,
 }
 
@@ -159,20 +161,25 @@ fn other_mods_down() -> bool {
     .any(key_down)
 }
 
-fn press_nothing() {
-    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+/// Builds the atomic 3-event `SendInput` batch that suppresses Windows' native
+/// Start Menu on `Win` key-UP without leaving `win_vk` stuck down:
+/// `[VK_NOTHING DOWN, VK_NOTHING UP, win_vk (EXTENDEDKEY | KEYUP)]`.
+pub fn suppression_inputs(win_vk: VIRTUAL_KEY) -> [INPUT; 3] {
+    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VK_NOTHING,
+                wVk: vk,
                 dwFlags: flags,
                 ..Default::default()
             },
         },
     };
-    unsafe {
-        SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32);
-    }
+    [
+        key(VK_NOTHING, KEYBD_EVENT_FLAGS(0)),
+        key(VK_NOTHING, KEYEVENTF_KEYUP),
+        key(win_vk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ]
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -191,7 +198,10 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             d.on_key(ev)
         };
         if action == WinKeyAction::SuppressAndToggle {
-            press_nothing();
+            let inputs = suppression_inputs(VIRTUAL_KEY(k.vkCode as u16));
+            unsafe {
+                SendInput(&inputs, size_of::<INPUT>() as i32);
+            }
             let tx = {
                 let guard = SENDER.lock().unwrap_or_else(|e| e.into_inner());
                 guard.clone()
@@ -203,8 +213,12 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
                     anchor: None,
                     side: None,
                     close_only: false,
+                    from_dock: false,
                 }));
             }
+            // Swallow the physical Win key-UP so Explorer receives our synthetic
+            // Win key-UP strictly after VK_NOTHING in the input stream.
+            return LRESULT(1);
         }
     }
     unsafe { CallNextHookEx(None, code, wp, lp) }
@@ -400,5 +414,56 @@ mod tests {
         d.set_enabled(false);
         assert_eq!(d.on_key(down(VK_LWIN)), WinKeyAction::Pass);
         assert_eq!(d.on_key(up(VK_LWIN)), WinKeyAction::Pass);
+    }
+
+    #[test]
+    fn suppression_inputs_emits_atomic_nothing_then_extended_win_up() {
+        for win_vk in [VK_LWIN, VK_RWIN] {
+            let inputs = suppression_inputs(win_vk);
+            assert_eq!(inputs.len(), 3);
+            for input in &inputs {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+            }
+            unsafe {
+                let k0 = inputs[0].Anonymous.ki;
+                assert_eq!(k0.wVk, VK_NOTHING);
+                assert_eq!(k0.dwFlags, KEYBD_EVENT_FLAGS(0));
+
+                let k1 = inputs[1].Anonymous.ki;
+                assert_eq!(k1.wVk, VK_NOTHING);
+                assert_eq!(k1.dwFlags, KEYEVENTF_KEYUP);
+
+                let k2 = inputs[2].Anonymous.ki;
+                assert_eq!(k2.wVk, win_vk);
+                assert_eq!(k2.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_suppression_sequence_leaves_detector_clean_for_rapid_retap() {
+        let mut d = WinKeyDetector::new(true);
+        assert_eq!(d.on_key(down(VK_LWIN)), WinKeyAction::Pass);
+        assert_eq!(d.on_key(up(VK_LWIN)), WinKeyAction::SuppressAndToggle);
+        assert!(!d.is_win_down());
+
+        // Atomic batch arrives injected through the hook: all pass without altering state.
+        assert_eq!(
+            d.on_key(KeyEvent { vk: u32::from(VK_NOTHING.0), is_up: false, injected: true, other_mods_down: false }),
+            WinKeyAction::Pass
+        );
+        assert_eq!(
+            d.on_key(KeyEvent { vk: u32::from(VK_NOTHING.0), is_up: true, injected: true, other_mods_down: false }),
+            WinKeyAction::Pass
+        );
+        assert_eq!(
+            d.on_key(KeyEvent { vk: u32::from(VK_LWIN.0), is_up: true, injected: true, other_mods_down: false }),
+            WinKeyAction::Pass
+        );
+        assert!(!d.is_win_down());
+
+        // Immediate second physical tap closes cleanly.
+        assert_eq!(d.on_key(down(VK_LWIN)), WinKeyAction::Pass);
+        assert_eq!(d.on_key(up(VK_LWIN)), WinKeyAction::SuppressAndToggle);
     }
 }

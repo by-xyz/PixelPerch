@@ -798,3 +798,5 @@ Show recent items	Kürzlich verwendete Elemente anzeigen
 Show recently opened apps and files below pinned apps	Kürzlich geöffnete Apps und Dateien unter den angehefteten Apps anzeigen
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Einzelnes Tippen auf die Windows-Taste öffnet das PixelPerch-Startmenü; Win+E, Win+D und andere Kürzel funktionieren weiterhin
 Start Menu alignment	Ausrichtung des Startmenüs
+Start Menu	Startmenü
+Floating glass Start Menu, pinned apps and search	Schwebendes Glas-Startmenü, angeheftete Apps und Suche
