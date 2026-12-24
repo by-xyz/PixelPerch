@@ -57,6 +57,15 @@ pub fn footer_fill_color(theme: &Theme) -> Rgba {
     }
 }
 
+/// Overlay context menu background fill matching `docs/design/STARTMENU_SPEC.md` (`#1E1C2EF2`).
+pub fn context_menu_fill(theme: &Theme) -> Rgba {
+    if theme.text.0 > 0x80 {
+        Rgba(0x1E, 0x1C, 0x2E, 0xF2)
+    } else {
+        Rgba(0xF5, 0xF5, 0xF7, 0xF2)
+    }
+}
+
 /// Draws the base Start Menu chrome (footer surface, top border, and glass rim).
 pub fn draw_shell_chrome(p: &mut Painter, size: (f32, f32), theme: &Theme) {
     let footer = footer_rect(size);

@@ -774,3 +774,12 @@ Search apps, files, settings...	앱, 파일, 설정 검색...
 Best match	가장 일치하는 항목
 Settings & Windows tools	설정 및 Windows 도구
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 탐색 · Enter 열기 · Ctrl+Enter 폴더 표시 · Esc 지우기
+Back	뒤로
+Loading apps…	앱 불러오는 중…
+No pinned apps yet	고정된 앱이 없습니다
+No recent items	최근 항목이 없습니다
+Open file location	파일 위치 열기
+Pin	고정
+Pin to Start	시작 화면에 고정
+Unpin	해제
+Unpin from Start	시작 화면에서 고정 해제

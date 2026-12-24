@@ -298,6 +298,7 @@ pub fn execute_launch(plan: &LaunchPlan, hwnd: HWND) -> bool {
 pub struct SearchState {
     field: Field,
     apps: Vec<AppItem>,
+    apps_generation: u64,
     files: Vec<String>,
     no_files: bool,
     asked: u64,
@@ -330,6 +331,7 @@ impl SearchState {
         Self {
             field: Field::with_room(MOST_TYPED),
             apps: Vec::new(),
+            apps_generation: 0,
             files: Vec::new(),
             no_files: false,
             asked: 0,
@@ -355,6 +357,7 @@ impl SearchState {
     /// Starts background workers and attaches the search field when the Start Menu opens.
     pub fn on_open(&mut self, tx: &EventSender, new_window: &[String], hwnd: HWND) {
         self.reset_state();
+        self.apps_generation = self.apps_generation.wrapping_add(1);
         self.many = new_window.to_vec();
         self.recent = Recent::load(data_dir().join("search.json"));
         let shell = Shell::start_with(tx.clone(), AppEvent::StartMenuSearch);
@@ -371,9 +374,46 @@ impl SearchState {
         self.field.let_go();
         self.reset_state();
         self.apps.clear();
+        self.apps_generation = self.apps_generation.wrapping_add(1);
         self.icons.clear();
         self.icons_asked.clear();
         self.many.clear();
+    }
+
+    pub fn apps(&self) -> &[AppItem] {
+        &self.apps
+    }
+
+    pub fn apps_generation(&self) -> u64 {
+        self.apps_generation
+    }
+
+    pub fn recent(&self) -> &[Found] {
+        self.recent.list()
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+    }
+
+    pub fn many(&self) -> &[String] {
+        &self.many
+    }
+
+    pub fn icon(&self, key: &str) -> Option<&ID2D1Bitmap1> {
+        self.icons.get(key)
+    }
+
+    /// Requests an icon into the shared cache if it has not been requested yet.
+    pub fn request_icon(&mut self, key: &str, px: i32) {
+        let Some(shell) = &self.shell else { return };
+        if self.icons.len() > MOST_ICONS {
+            self.icons.clear();
+            self.icons_asked.clear();
+        }
+        if self.icons_asked.insert(key.to_string()) {
+            shell.icon(key, px);
+        }
     }
 
     fn reset_state(&mut self) {
@@ -486,15 +526,9 @@ impl SearchState {
     }
 
     fn want_icons(&mut self) {
-        let Some(shell) = &self.shell else { return };
-        if self.icons.len() > MOST_ICONS {
-            self.icons.clear();
-            self.icons_asked.clear();
-        }
-        for of in self.found.iter().filter_map(|f| icon_of(&f.target)) {
-            if self.icons_asked.insert(of.clone()) {
-                shell.icon(&of, ICON_PX);
-            }
+        let keys: Vec<String> = self.found.iter().filter_map(|f| icon_of(&f.target)).collect();
+        for of in keys {
+            self.request_icon(&of, ICON_PX);
         }
     }
 
@@ -609,8 +643,9 @@ impl SearchState {
         match news {
             News::Apps(list) => {
                 self.apps = list;
+                self.apps_generation = self.apps_generation.wrapping_add(1);
                 self.refresh();
-                self.is_searching()
+                true
             }
             News::Files { asked, paths } => {
                 if asked != self.asked {
@@ -630,7 +665,7 @@ impl SearchState {
             News::Icon { of, size, pixels } => match upload_pbgra(dev, size.0, size.1, &pixels) {
                 Ok(bmp) => {
                     self.icons.insert(of, bmp);
-                    self.is_searching()
+                    true
                 }
                 Err(e) => {
                     log::debug(&format!("startmenu search icon failed: {e}"));
@@ -640,20 +675,15 @@ impl SearchState {
         }
     }
 
-    /// Renders the search bar, home placeholder or grouped results list, and keyboard hints strip.
-    pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
+    /// Renders only the search bar pill.
+    pub fn draw_bar(&self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
         let theme = p.theme.clone();
         self.draw_search_bar(p, size, &theme, hits);
+    }
 
-        if !self.is_searching() {
-            let body = search_body_rect(size, false);
-            let mid_y = body.y + body.h / 2.0 - 14.0;
-            p.icon(GLYPH_SEARCH, RectF { x: body.x, y: mid_y - 26.0, w: body.w, h: 28.0 }, 24.0, with_alpha(theme.subtext, 0x80));
-            let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
-            p.text(tr("Apps, Windows settings and your files, by name"), RectF { x: body.x, y: mid_y + 8.0, w: body.w, h: 20.0 }, &st);
-            return;
-        }
-
+    /// Renders the grouped live search results list and keyboard hints strip.
+    pub fn draw_results(&mut self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
+        let theme = p.theme.clone();
         let list = search_body_rect(size, true);
         self.viewport_h = list.h;
         if self.found.is_empty() {
@@ -668,6 +698,15 @@ impl SearchState {
         p.round_rect(divider, 0.0, with_alpha(theme.text, 0x12));
         let st = TextStyle { size: 11.0, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
         p.text(tr("↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear"), hints, &st);
+    }
+
+    /// Renders the search bar and, when searching, grouped results and keyboard hints strip.
+    #[allow(dead_code)]
+    pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
+        self.draw_bar(p, size, hits);
+        if self.is_searching() {
+            self.draw_results(p, size, hits);
+        }
     }
 
     fn draw_search_bar(&self, p: &mut Painter, size: (f32, f32), theme: &Theme, hits: &mut Vec<SearchHit>) {

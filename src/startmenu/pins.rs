@@ -7,9 +7,24 @@ use crate::kept;
 use crate::log;
 use crate::taskbar::pins::valid_app_id;
 
-const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
+pub const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
 const PINS_FILE: &str = "startmenu-pins.json";
 const MAX_ENTRY_LEN: usize = 512;
+
+/// Formats a raw `search::shell` app id as a `shell:AppsFolder\<id>` pin entry.
+pub fn app_pin_entry(app_id: &str) -> String {
+    format!("{APPS_FOLDER_PREFIX}{app_id}")
+}
+
+/// Extracts the raw app id from a `shell:AppsFolder\<id>` pin entry (case-insensitive prefix).
+pub fn app_id_from_pin(entry: &str) -> Option<&str> {
+    let prefix = entry.get(..APPS_FOLDER_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(APPS_FOLDER_PREFIX) {
+        return None;
+    }
+    let id = &entry[APPS_FOLDER_PREFIX.len()..];
+    (!id.is_empty()).then_some(id)
+}
 
 /// Whether `entry` is a safe pinned Start Menu target: either a
 /// `shell:AppsFolder\<id>` app id, a Windows drive/UNC path, or a shell GUID.
@@ -97,6 +112,17 @@ impl PinList {
         self.entries.remove(idx);
         self.persist();
         true
+    }
+
+    /// Toggles `entry` in the pin list: removes it if present (returning `false`),
+    /// otherwise adds it if valid (returning `true` when added).
+    pub fn toggle(&mut self, entry: &str) -> bool {
+        if self.contains(entry) {
+            self.remove(entry);
+            false
+        } else {
+            self.add(entry)
+        }
     }
 
     /// Moves an entry from index `from` to index `to`.
@@ -215,5 +241,36 @@ mod tests {
         assert_eq!(final_load.entries(), ["shell:AppsFolder\\App.One!Main"]);
 
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn app_pin_entry_and_id_extraction_round_trip() {
+        let id = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+        let entry = app_pin_entry(id);
+        assert_eq!(entry, "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
+        assert_eq!(app_id_from_pin(&entry), Some(id));
+        assert_eq!(app_id_from_pin("SHELL:APPSFOLDER\\Notepad.exe"), Some("Notepad.exe"));
+        assert_eq!(app_id_from_pin("shell:AppsFolder\\"), None);
+        assert_eq!(app_id_from_pin("C:\\Windows\\notepad.exe"), None);
+        assert_eq!(app_id_from_pin(""), None);
+    }
+
+    #[test]
+    fn toggle_pins_and_unpins_with_persistence() {
+        let file = kept::test_file("startmenu-pins-toggle");
+        let _ = std::fs::remove_file(&file);
+
+        let entry = app_pin_entry("App.Toggle!Main");
+        let mut pins = PinList::load(file.clone(), &[]);
+        assert!(pins.toggle(&entry));
+        assert!(pins.contains(&entry));
+        assert_eq!(PinList::load(file.clone(), &[]).entries(), [entry.as_str()]);
+
+        assert!(!pins.toggle(&entry.to_uppercase()));
+        assert!(!pins.contains(&entry));
+        assert!(PinList::load(file.clone(), &[]).entries().is_empty());
+
+        assert!(!pins.toggle("not-valid"));
+        let _ = std::fs::remove_file(&file);
     }
 }

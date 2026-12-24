@@ -775,3 +775,12 @@ Search apps, files, settings...	חיפוש אפליקציות, קבצים, הג�
 Best match	ההתאמה הטובה ביותר
 Settings & Windows tools	הגדרות וכלי Windows
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ ניווט · Enter פתיחה · Ctrl+Enter הצגת תיקייה · Esc ניקוי
+Back	חזרה
+Loading apps…	טוען אפליקציות…
+No pinned apps yet	אין אפליקציות מוצמדות עדיין
+No recent items	אין פריטים אחרונים
+Open file location	פתח מיקום קובץ
+Pin	הצמד
+Pin to Start	הצמד להתחל
+Unpin	בטל הצמדה
+Unpin from Start	בטל הצמדה מהתחל

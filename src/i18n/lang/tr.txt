@@ -774,3 +774,12 @@ Search apps, files, settings...	Uygulama, dosya, ayar ara...
 Best match	En iyi eşleşme
 Settings & Windows tools	Ayarlar ve Windows araçları
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Gezin · Enter Aç · Ctrl+Enter Klasörü göster · Esc Temizle
+Back	Geri
+Loading apps…	Uygulamalar yükleniyor…
+No pinned apps yet	Henüz sabitlenmiş uygulama yok
+No recent items	Son öğe yok
+Open file location	Dosya konumunu aç
+Pin	Sabitle
+Pin to Start	Başlat'a sabitle
+Unpin	Kaldır
+Unpin from Start	Başlat'tan kaldır

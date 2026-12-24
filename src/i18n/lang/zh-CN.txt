@@ -774,3 +774,12 @@ Search apps, files, settings...	搜索应用、文件、设置...
 Best match	最佳匹配
 Settings & Windows tools	设置和 Windows 工具
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 导航 · Enter 打开 · Ctrl+Enter 显示文件夹 · Esc 清除
+Back	返回
+Loading apps…	正在加载应用…
+No pinned apps yet	暂无固定的应用
+No recent items	暂无最近项目
+Open file location	打开文件位置
+Pin	固定
+Pin to Start	固定到“开始”
+Unpin	取消固定
+Unpin from Start	从“开始”取消固定
