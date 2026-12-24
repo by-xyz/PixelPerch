@@ -315,6 +315,8 @@ More files
 Mostly clear
 Mouse
 Move
+Move left
+Move right
 Multitasking
 Music
 Muted
@@ -493,6 +495,7 @@ Restore
 Restore and restart
 Right
 Rose
+Run as administrator
 Same as Windows
 Saved as {}
 Saved just now
@@ -663,6 +666,7 @@ Type your town to see it here
 Typing
 Under the record: the apps' icons, without their names
 Under “Publish a calendar”, pick a calendar and “Can view all details”, then Publish.
+Uninstall
 Unknown title
 Unpin
 Unpin from Start

@@ -355,11 +355,18 @@ pub fn decide_menu_escape(
         return MenuEscape::DismissPowerMenu;
     }
     match decide_escape(is_searching, has_context_menu, mode) {
-        HomeEscape::ClearSearch => MenuEscape::ClearSearch,
         HomeEscape::DismissContextMenu => MenuEscape::DismissContextMenu,
+        HomeEscape::ClearSearch => MenuEscape::ClearSearch,
         HomeEscape::BackToPinned => MenuEscape::BackToPinned,
         HomeEscape::CloseMenu => MenuEscape::CloseMenu,
     }
+}
+
+/// Returns optional `(fill, stroke)` chrome for a footer icon button.
+/// Idle buttons have no resting box (hover uses `show_hover`); active buttons
+/// (Power while its flyout is open) show a soft accent highlight.
+pub fn footer_button_chrome(theme: &Theme, active: bool) -> Option<(Rgba, Rgba)> {
+    active.then(|| (with_alpha(theme.accent, 0x22), with_alpha(theme.accent, 0x55)))
 }
 
 fn with_alpha(c: Rgba, a: u8) -> Rgba {
@@ -409,6 +416,10 @@ impl PowerMenuState {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn contains_flyout(&self, size: (f32, f32), dx: f32, dy: f32) -> bool {
+        self.open && power_flyout_layout(size, footer_layout(size).power_btn).rect.contains(dx, dy)
     }
 
     #[cfg(test)]
@@ -563,13 +574,10 @@ impl PowerMenuState {
             (layout.power_btn, GLYPH_POWER, FooterHitKind::TogglePowerMenu, self.open),
         ];
         for (rect, glyph, kind, active) in buttons {
-            let (fill, stroke) = if active {
-                (with_alpha(theme.accent, 0x26), with_alpha(theme.accent, 0x70))
-            } else {
-                (with_alpha(theme.text, 0x0E), with_alpha(theme.text, 0x1A))
-            };
-            p.round_rect(rect, FOOTER_BTN_RADIUS, fill);
-            p.round_rect_stroke(rect, FOOTER_BTN_RADIUS, 1.0, stroke);
+            if let Some((fill, stroke)) = footer_button_chrome(theme, active) {
+                p.round_rect(rect, FOOTER_BTN_RADIUS, fill);
+                p.round_rect_stroke(rect, FOOTER_BTN_RADIUS, 1.0, stroke);
+            }
             p.icon(glyph, rect, 15.0, theme.text);
             hits.push(FooterHit { rect, kind, hoverable: true });
         }
@@ -721,6 +729,10 @@ mod tests {
         );
         assert_eq!(
             decide_menu_escape(false, true, true, HomeMode::AllApps),
+            MenuEscape::DismissContextMenu
+        );
+        assert_eq!(
+            decide_menu_escape(false, true, false, HomeMode::AllApps),
             MenuEscape::ClearSearch
         );
         assert_eq!(
@@ -850,5 +862,14 @@ mod tests {
         let light = Theme { text: Rgba(0x1C, 0x1C, 0x1E, 0xFF), ..Theme::default() };
         assert_eq!(danger_colors(&light, false).0, Rgba(0xC6, 0x28, 0x38, 0xFF));
         assert_eq!(danger_colors(&light, true).1.3, 0x38);
+    }
+
+    #[test]
+    fn footer_buttons_have_no_resting_box_and_highlight_when_active() {
+        let theme = Theme::default();
+        assert_eq!(footer_button_chrome(&theme, false), None);
+        let active = footer_button_chrome(&theme, true).expect("active chrome");
+        assert_eq!(active.0, with_alpha(theme.accent, 0x22));
+        assert_eq!(active.1, with_alpha(theme.accent, 0x55));
     }
 }

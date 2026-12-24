@@ -801,3 +801,7 @@ Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other short
 Start Menu alignment	יישור תפריט התחל
 Start Menu	תפריט התחל
 Floating glass Start Menu, pinned apps and search	תפריט התחל צף מזכוכית, אפליקציות מוצמדות וחיפוש
+Move left	הזז שמאלה
+Move right	הזז ימינה
+Run as administrator	הפעל כמנהל מערכת
+Uninstall	הסר התקנה

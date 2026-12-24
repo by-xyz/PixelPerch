@@ -800,3 +800,7 @@ Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other short
 Start Menu alignment	Alinhamento do Menu Iniciar
 Start Menu	Menu Iniciar
 Floating glass Start Menu, pinned apps and search	Menu Iniciar flutuante de vidro, aplicativos fixados e pesquisa
+Move left	Mover para a esquerda
+Move right	Mover para a direita
+Run as administrator	Executar como administrador
+Uninstall	Desinstalar

@@ -6,8 +6,12 @@ use std::collections::{HashMap, HashSet};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_NEXT, VK_PRIOR, VK_UP};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
+use windows::core::{HSTRING, w};
 
 use super::layout::{SEARCH_BAR_RADIUS, search_bar_rect, search_body_rect, search_hints_rect};
+use super::view::{ScrollbarVisual, clamp_scroll, draw_scrollbar, scrollbar_grab_rect};
 use crate::config::{Rgba, Theme, data_dir};
 use crate::events::{AppEvent, EventSender};
 use crate::i18n::tr;
@@ -23,6 +27,7 @@ use crate::search::shell::{Shell, show_in_folder};
 use crate::search::{AppItem, Found, News, Target, rank, with_windows};
 use crate::ui::field::Field;
 use crate::ui::painter::{Align, Painter, TextStyle};
+use crate::ui::scroll::ScrollInfo;
 
 const MOST_TYPED: usize = 1024;
 const ICON_SIZE: f32 = 24.0;
@@ -113,9 +118,11 @@ pub struct SearchHit {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaunchAction {
     Open(Found),
+    RunAsAdmin(String),
     ShowInFolder(String),
     OpenNewWindow(Found),
     CopyAnswer(String),
+    Uninstall,
     /// First `Enter` on a solo web search row only arms it for safety.
     ArmWeb,
 }
@@ -292,15 +299,33 @@ fn draw_keycap(p: &mut Painter, label: &str, right_x: f32, mid_y: f32, theme: &T
     rect.x
 }
 
+/// Launches `path` elevated via `ShellExecuteW` with the `"runas"` verb.
+/// Call outside any `HOST` `RefCell` borrow.
+pub fn run_as_admin(path: &str) -> bool {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return false;
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let h = ShellExecuteW(None, w!("runas"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
+        (h.0 as usize) > 32
+    }
+}
+
 /// Executes a launch plan outside any `HOST` `RefCell` borrow.
 pub fn execute_launch(plan: &LaunchPlan, hwnd: HWND) -> bool {
     match &plan.action {
         LaunchAction::ArmWeb => false,
+        LaunchAction::RunAsAdmin(path) => run_as_admin(path),
         LaunchAction::ShowInFolder(path) => {
             show_in_folder(path);
             true
         }
         LaunchAction::CopyAnswer(answer) => copy_answer(answer, hwnd),
+        LaunchAction::Uninstall => {
+            crate::controls::system::open("ms-settings:appsfeatures");
+            true
+        }
         LaunchAction::OpenNewWindow(item) => open(&item.target, &item.name, true, &plan.many),
         LaunchAction::Open(item) => open(&item.target, &item.name, false, &plan.many),
     }
@@ -323,7 +348,9 @@ pub struct SearchState {
     failed: bool,
     scroll: f32,
     viewport_h: f32,
+    list_view: RectF,
     seen_selected: usize,
+    row_bounds: Vec<(RectF, usize)>,
     icons: HashMap<String, ID2D1Bitmap1>,
     icons_asked: HashSet<String>,
     windows: HashMap<String, Open>,
@@ -358,7 +385,9 @@ impl SearchState {
             failed: false,
             scroll: 0.0,
             viewport_h: 0.0,
+            list_view: RectF::default(),
             seen_selected: 0,
+            row_bounds: Vec::new(),
             icons: HashMap::new(),
             icons_asked: HashSet::new(),
             windows: HashMap::new(),
@@ -481,6 +510,7 @@ impl SearchState {
         self.failed = false;
         self.scroll = 0.0;
         self.seen_selected = 0;
+        self.row_bounds.clear();
         self.windows.clear();
         self.windows_asked.clear();
     }
@@ -518,6 +548,7 @@ impl SearchState {
         self.failed = false;
         self.scroll = 0.0;
         self.seen_selected = 0;
+        self.row_bounds.clear();
         self.asked = self.asked.wrapping_add(1);
         if let Some(index) = &self.index {
             index.ask(self.asked, "");
@@ -655,6 +686,29 @@ impl SearchState {
         (self.scroll - before).abs() > 0.01
     }
 
+    /// Sets the search results scroll offset directly (e.g. from scrollbar drag/jump).
+    pub fn set_scroll(&mut self, offset: f32) -> bool {
+        if !self.is_searching() || self.display.is_empty() {
+            return false;
+        }
+        let view = if self.list_view.h > 0.0 {
+            self.list_view
+        } else {
+            RectF { x: 0.0, y: 0.0, w: 1.0, h: self.viewport_h }
+        };
+        let (clamped, _) = clamp_scroll(offset, view, content_height(&self.display), WHEEL_STEP);
+        let before = self.scroll;
+        self.scroll = clamped;
+        self.seen_selected = self.selected;
+        (self.scroll - before).abs() > 0.01
+    }
+
+    /// Returns the search result drawn at `(x, y)` DIPs for right-click handling.
+    pub fn result_at(&self, x: f32, y: f32) -> Option<&Found> {
+        let (_, idx) = self.row_bounds.iter().rev().find(|(r, _)| r.contains(x, y))?;
+        self.found.get(*idx)
+    }
+
     /// Builds a launch plan for result `idx` without running any Shell/Win32 calls.
     pub fn plan_launch(&mut self, idx: usize, ctrl_or_show: bool, from_keyboard: bool) -> Option<LaunchPlan> {
         let item = self.found.get(idx)?.clone();
@@ -747,23 +801,34 @@ impl SearchState {
         self.draw_search_bar(p, size, &theme, hits);
     }
 
-    /// Renders the grouped live search results list and keyboard hints strip.
-    pub fn draw_results(&mut self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
+    /// Renders the grouped live search results list and keyboard hints strip,
+    /// returning the active scrollbar info and grab rect when scrollable.
+    pub fn draw_results(
+        &mut self,
+        p: &mut Painter,
+        size: (f32, f32),
+        scroll_visual: ScrollbarVisual,
+        hits: &mut Vec<SearchHit>,
+    ) -> Option<(ScrollInfo, RectF)> {
         let theme = p.theme.clone();
         let list = search_body_rect(size, true);
         self.viewport_h = list.h;
-        if self.found.is_empty() {
+        self.list_view = list;
+        self.row_bounds.clear();
+        let active_scroll = if self.found.is_empty() {
             let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
             p.text(tr("No matches"), list, &st);
+            None
         } else {
-            self.draw_results_list(p, list, &theme, hits);
-        }
+            self.draw_results_list(p, list, &theme, scroll_visual, hits)
+        };
 
         let hints = search_hints_rect(size);
         let divider = RectF { x: hints.x, y: hints.y, w: hints.w, h: 1.0 };
         p.round_rect(divider, 0.0, with_alpha(theme.text, 0x12));
         let st = TextStyle { size: 11.0, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
         p.text(tr("↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear"), hints, &st);
+        active_scroll
     }
 
     /// Renders the search bar and, when searching, grouped results and keyboard hints strip.
@@ -771,7 +836,7 @@ impl SearchState {
     pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), hits: &mut Vec<SearchHit>) {
         self.draw_bar(p, size, hits);
         if self.is_searching() {
-            self.draw_results(p, size, hits);
+            self.draw_results(p, size, ScrollbarVisual::Idle, hits);
         }
     }
 
@@ -813,19 +878,27 @@ impl SearchState {
         }
     }
 
-    fn draw_results_list(&mut self, p: &mut Painter, list: RectF, theme: &Theme, hits: &mut Vec<SearchHit>) {
+    fn draw_results_list(
+        &mut self,
+        p: &mut Painter,
+        list: RectF,
+        theme: &Theme,
+        scroll_visual: ScrollbarVisual,
+        hits: &mut Vec<SearchHit>,
+    ) -> Option<(ScrollInfo, RectF)> {
         let total_h = content_height(&self.display);
         if self.seen_selected != self.selected {
             self.scroll = scroll_to_show_row(self.scroll, &self.display, self.selected, list.h);
             self.seen_selected = self.selected;
         }
-        let max_scroll = (total_h - list.h).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
-        let has_scrollbar = total_h > list.h;
+        let (scroll, scroll_info) = clamp_scroll(self.scroll, list, total_h, WHEEL_STEP);
+        self.scroll = scroll;
+        let has_scrollbar = scroll_info.thumb().is_some();
         let gutter = if has_scrollbar { SCROLLBAR_GUTTER } else { 0.0 };
 
         p.push_clip(list);
         let mut y = list.y - self.scroll;
+        let mut row_bounds = Vec::new();
         for item in &self.display {
             match *item {
                 DisplayItem::Header(kind) => {
@@ -845,25 +918,34 @@ impl SearchState {
                 DisplayItem::Row(idx) => {
                     if y + ROW_H >= list.y && y <= list.y + list.h {
                         let row = RectF { x: list.x, y, w: (list.w - gutter).max(0.0), h: ROW_H };
-                        self.draw_row(p, row, list, idx, theme, hits);
+                        self.draw_row(p, row, list, idx, theme, hits, &mut row_bounds);
                     }
                     y += ROW_H;
                 }
             }
         }
         p.pop_clip();
+        self.row_bounds = row_bounds;
 
         if has_scrollbar {
             let track_x = list.x + list.w - SCROLLBAR_W;
-            let thumb_h = ((list.h / total_h) * list.h).max(24.0).min(list.h);
-            let frac = if max_scroll > 0.0 { self.scroll / max_scroll } else { 0.0 };
-            let thumb_y = list.y + frac * (list.h - thumb_h);
-            p.round_rect(RectF { x: track_x, y: list.y, w: SCROLLBAR_W, h: list.h }, SCROLLBAR_W / 2.0, with_alpha(theme.text, 0x10));
-            p.round_rect(RectF { x: track_x, y: thumb_y, w: SCROLLBAR_W, h: thumb_h }, SCROLLBAR_W / 2.0, with_alpha(theme.text, 0x48));
+            draw_scrollbar(p, track_x, list.y, list.h, &scroll_info, scroll_visual, theme);
+            Some((scroll_info, scrollbar_grab_rect(track_x, list.y, list.h)))
+        } else {
+            None
         }
     }
 
-    fn draw_row(&self, p: &mut Painter, r: RectF, list: RectF, idx: usize, theme: &Theme, hits: &mut Vec<SearchHit>) {
+    fn draw_row(
+        &self,
+        p: &mut Painter,
+        r: RectF,
+        list: RectF,
+        idx: usize,
+        theme: &Theme,
+        hits: &mut Vec<SearchHit>,
+        row_bounds: &mut Vec<(RectF, usize)>,
+    ) {
         let f = &self.found[idx];
         let here = idx == self.selected && !self.waits_for_word();
         if here {
@@ -872,6 +954,7 @@ impl SearchState {
         let open_hit = clip_rect(r, list);
         if open_hit.h > 0.0 {
             hits.push(SearchHit { rect: open_hit, kind: SearchHitKind::ResultOpen(idx), hoverable: true });
+            row_bounds.push((open_hit, idx));
         }
 
         let inner = if matches!(f.target, Target::Window(_)) {
@@ -1210,5 +1293,29 @@ mod tests {
         assert!(s.apps.is_empty());
         assert_eq!(s.apps_loaded_ms, None);
         assert_eq!(s.apps_generation, 4);
+    }
+
+    #[test]
+    fn search_set_scroll_clamps_and_result_at_hits_visible_rows() {
+        let mut s = SearchState::new();
+        s.apps = (0..20)
+            .map(|i| AppItem { name: format!("App {i:02}"), id: format!("app-{i:02}") })
+            .collect();
+        s.on_paste("app");
+        s.viewport_h = 200.0;
+        s.list_view = RectF { x: 20.0, y: 76.0, w: 580.0, h: 200.0 };
+        let max_scroll = (content_height(&s.display) - 200.0).max(0.0);
+        assert!(max_scroll > 100.0);
+
+        assert!(s.set_scroll(9999.0));
+        assert!((s.scroll - max_scroll).abs() < 0.01);
+        assert_eq!(s.seen_selected, s.selected);
+        assert!(s.set_scroll(-50.0));
+        assert_eq!(s.scroll, 0.0);
+
+        let r0 = RectF { x: 20.0, y: 102.0, w: 570.0, h: ROW_H };
+        s.row_bounds = vec![(r0, 0)];
+        assert_eq!(s.result_at(100.0, 115.0).map(|f| f.name.as_str()), Some("App 00"));
+        assert!(s.result_at(100.0, 10.0).is_none());
     }
 }
