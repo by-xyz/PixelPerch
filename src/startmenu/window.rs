@@ -7,11 +7,11 @@ use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongW, HWND_TOPMOST,
     IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN,
+    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
     WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_POPUP,
 };
@@ -83,16 +83,42 @@ fn register_class() {
     });
 }
 
-unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let close = match msg {
-        WM_ACTIVATE => (wp.0 & 0xFFFF) as u32 == WA_INACTIVE,
-        WM_KEYDOWN => wp.0 as u16 == VK_ESCAPE.0,
-        _ => false,
+/// Shows `hwnd` topmost and brings it to the foreground. Call outside `HOST` borrows.
+pub(crate) fn activate_hwnd(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Gives keyboard focus to `hwnd`. Call outside `HOST` borrows.
+pub(crate) fn focus_hwnd(hwnd: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Requests closing `hwnd` asynchronously. Call outside `HOST` borrows.
+pub(crate) fn request_close(hwnd: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Arms `WM_MOUSELEAVE` notifications for `hwnd`.
+pub(crate) fn track_mouse_leave(hwnd: HWND) -> bool {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
     };
-    if close {
-        unsafe {
-            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
+    unsafe { TrackMouseEvent(&mut tme).is_ok() }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_ACTIVATE && (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+        request_close(hwnd);
         return LRESULT(0);
     }
     if let Some(r) = super::route(hwnd, msg, wp, lp) {
@@ -203,16 +229,18 @@ impl StartMenuWindow {
         self.visual.set_theme(theme)
     }
 
-    /// Shows the window with a spring pop-in animation and takes focus so
-    /// clicking outside or pressing Escape dismisses it.
-    pub fn show(&self) {
+    /// Plays the spring pop-in animation without pumping foreground messages.
+    pub fn pop_in(&self) {
         if let Err(e) = self.visual.pop(self.origin, true) {
             log::debug(&format!("startmenu pop-in animation failed: {e}"));
         }
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetForegroundWindow(self.hwnd);
-        }
+    }
+
+    /// Shows the window with a spring pop-in animation and takes focus so
+    /// clicking outside or pressing Escape dismisses it.
+    pub fn show(&self) {
+        self.pop_in();
+        activate_hwnd(self.hwnd);
     }
 
     /// Makes the window click-through, plays the pop-out fade animation, and

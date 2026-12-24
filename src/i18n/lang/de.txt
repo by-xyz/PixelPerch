@@ -770,3 +770,7 @@ This replaces your settings, notes, tasks and reminders.	Das ersetzt deine Einst
 The backup couldn't be saved.	Die Sicherung konnte nicht gespeichert werden.
 This is no PixelPerch backup, or it is damaged.	Das ist keine PixelPerch-Sicherung, oder sie ist beschädigt.
 The backup couldn't be restored. Nothing was changed.	Die Sicherung konnte nicht wiederhergestellt werden. Nichts wurde geändert.
+Search apps, files, settings...	Apps, Dateien, Einstellungen suchen...
+Best match	Beste Übereinstimmung
+Settings & Windows tools	Einstellungen & Windows-Tools
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Navigieren · Enter Öffnen · Ctrl+Enter Ordner zeigen · Esc Leeren

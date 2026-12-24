@@ -163,7 +163,7 @@ fn moved_across(selected: usize, key: VIRTUAL_KEY, rows: usize, count: usize) ->
 }
 
 /// Whose icon a result shows; settings and the web have a glyph.
-fn icon_of(t: &Target) -> Option<String> {
+pub(crate) fn icon_of(t: &Target) -> Option<String> {
     match t {
         Target::App(id) => Some(format!("shell:AppsFolder\\{id}")),
         Target::File(path) => Some(path.clone()),
@@ -171,7 +171,7 @@ fn icon_of(t: &Target) -> Option<String> {
     }
 }
 
-fn glyph_of(t: &Target) -> char {
+pub(crate) fn glyph_of(t: &Target) -> char {
     match t {
         Target::App(_) => GLYPH_APP,
         Target::Page(_) => GLYPH_SETTINGS,
@@ -201,7 +201,7 @@ fn open_app(id: &str, name: &str, new: bool, many: &[String]) -> bool {
 }
 
 /// False when it couldn't be opened.
-fn open(t: &Target, name: &str, new: bool, many: &[String]) -> bool {
+pub(crate) fn open(t: &Target, name: &str, new: bool, many: &[String]) -> bool {
     unsafe {
         // What opens may come to the front.
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -225,7 +225,7 @@ fn open(t: &Target, name: &str, new: bool, many: &[String]) -> bool {
 }
 
 /// False when the clipboard couldn't be had.
-fn copy_answer(answer: &str, hwnd: windows::Win32::Foundation::HWND) -> bool {
+pub(crate) fn copy_answer(answer: &str, hwnd: windows::Win32::Foundation::HWND) -> bool {
     match write(hwnd, Payload::Text(answer)) {
         Ok(()) => true,
         Err(e) => {

@@ -770,3 +770,7 @@ This replaces your settings, notes, tasks and reminders.	Thao tác này thay th�
 The backup couldn't be saved.	Không thể lưu bản sao lưu.
 This is no PixelPerch backup, or it is damaged.	Đây không phải bản sao lưu của PixelPerch, hoặc tệp đã hỏng.
 The backup couldn't be restored. Nothing was changed.	Không thể khôi phục bản sao lưu. Chưa có gì thay đổi.
+Search apps, files, settings...	Tìm kiếm ứng dụng, tệp, cài đặt...
+Best match	Kết quả phù hợp nhất
+Settings & Windows tools	Cài đặt và công cụ Windows
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Di chuyển · Enter Mở · Ctrl+Enter Hiện thư mục · Esc Xóa

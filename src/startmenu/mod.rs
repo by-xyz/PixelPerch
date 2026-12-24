@@ -1,20 +1,28 @@
-//! Floating glass Start Menu: configuration, pinned apps, layout, and window host.
+//! Floating glass Start Menu: configuration, pinned apps, layout, search, and window host.
 
 pub mod layout;
 pub mod pins;
+pub mod search;
 pub mod window;
 
 use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, WM_CLOSE, WM_TIMER};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    KillTimer, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSCHAR, WM_TIMER,
+};
 
 use crate::config::{StartMenuCfg, Theme};
+use crate::events::EventSender;
 use crate::layout::RectI;
 use crate::log;
 use crate::monitors::{self, MonitorInfo};
 use crate::render::device::RenderDevice;
+use crate::search::News;
 use crate::taskbar::geometry::Side;
 use crate::ui::painter::TextCache;
 use crate::window::foreground::{self, AppWindow};
@@ -25,6 +33,9 @@ pub use layout::{DOCK_GAP, FOOTER_H, PANEL_H, PANEL_RADIUS, PANEL_W, Placement, 
 pub use pins::{PinList, is_valid_entry};
 #[allow(unused_imports)]
 pub use window::{CLASS, FADE_MS, StartMenuWindow};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const CTRL_V: char = '\u{16}';
 
 /// Decision made when toggling the Start Menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +82,8 @@ pub struct OpenParams<'a> {
     pub anchor: Option<RectI>,
     pub side: Side,
     pub pace: f32,
+    pub tx: &'a EventSender,
+    pub new_window: &'a [String],
 }
 
 #[derive(Default)]
@@ -79,6 +92,12 @@ struct StartMenuHost {
     fading: Vec<StartMenuWindow>,
     last_close_ms: Option<u64>,
     text: TextCache,
+    dev: Option<RenderDevice>,
+    theme: Theme,
+    search: search::SearchState,
+    hits: Vec<search::SearchHit>,
+    half_char: Option<u16>,
+    tracking_leave: bool,
 }
 
 thread_local! {
@@ -88,6 +107,55 @@ thread_local! {
 
 fn now_ms() -> u64 {
     unsafe { GetTickCount64() }
+}
+
+fn redraw_host(h: &mut StartMenuHost) {
+    let (Some(win), Some(dev)) = (h.active.as_ref(), h.dev.as_ref()) else { return };
+    let size = win.size;
+    let theme = h.theme.clone();
+    let mut hits = Vec::new();
+    let res = win.draw(dev, &h.text, &theme, |p| {
+        window::draw_shell_chrome(p, size, &theme);
+        h.search.draw(p, size, &mut hits);
+    });
+    if let Err(e) = res {
+        log::debug(&format!("startmenu redraw failed: {e}"));
+    }
+    h.hits = hits;
+}
+
+fn close_active(h: &mut StartMenuHost) -> bool {
+    let Some(w) = h.active.take() else { return false };
+    h.search.on_close();
+    h.hits.clear();
+    h.half_char = None;
+    h.tracking_leave = false;
+    h.dev = None;
+    h.last_close_ms = Some(now_ms());
+    w.fade_out();
+    h.fading.push(w);
+    true
+}
+
+fn run_launch_plan(plan: Option<search::LaunchPlan>, hwnd: HWND) {
+    let Some(plan) = plan else { return };
+    if matches!(plan.action, search::LaunchAction::ArmWeb) {
+        HOST.with_borrow_mut(|h| redraw_host(h));
+        return;
+    }
+    // Execute Shell / Win32 activation outside any HOST RefCell borrow.
+    let opened = search::execute_launch(&plan, hwnd);
+    if opened {
+        if let Some(kept) = &plan.recent_item {
+            HOST.with_borrow_mut(|h| h.search.record_recent(kept));
+        }
+        close();
+    } else {
+        HOST.with_borrow_mut(|h| {
+            h.search.mark_failed(plan.index);
+            redraw_host(h);
+        });
+    }
 }
 
 /// Whether a Start Menu window is currently open (not counting fading-out windows).
@@ -138,33 +206,44 @@ pub fn open(params: &OpenParams<'_>) -> bool {
             return false;
         }
     };
-    let drew = HOST.with_borrow(|h| win.draw_shell(params.dev, &h.text, params.theme));
-    if let Err(e) = drew {
-        log::debug(&format!("startmenu initial draw failed: {e}"));
-    }
+    let hwnd = win.hwnd;
 
     BUSY.set(true);
-    let replaced = HOST.with_borrow_mut(|h| {
+    HOST.with_borrow_mut(|h| {
         if let Some(old) = h.active.take() {
+            h.search.on_close();
             old.fade_out();
             h.fading.push(old);
         }
+        h.dev = Some(params.dev.clone());
+        h.theme = params.theme.clone();
+        h.hits.clear();
+        h.half_char = None;
+        h.tracking_leave = false;
+        h.search.on_open(params.tx, params.new_window, hwnd);
         h.active = Some(win);
-        None::<StartMenuWindow>
-    });
-    BUSY.set(false);
-    drop(replaced);
-
-    // Show outside the borrow since SetWindowPos/SetForegroundWindow pump messages.
-    let hwnd = HOST.with_borrow(|h| {
+        redraw_host(h);
         if let Some(w) = &h.active {
-            w.show();
-            Some(w.hwnd.0 as isize)
-        } else {
-            None
+            w.pop_in();
         }
     });
-    hwnd.is_some()
+    BUSY.set(false);
+
+    // Activate outside the borrow since SetWindowPos/SetForegroundWindow pump messages.
+    window::activate_hwnd(hwnd);
+    true
+}
+
+/// Delivers asynchronous Start Menu search results from background workers.
+pub fn on_search_news(news: News, dev: &RenderDevice) {
+    if BUSY.get() {
+        return;
+    }
+    HOST.with_borrow_mut(|h| {
+        if h.active.is_some() && h.search.on_news(news, dev) {
+            redraw_host(h);
+        }
+    });
 }
 
 /// Closes the active Start Menu with its fade-out animation, returning `true`
@@ -174,13 +253,7 @@ pub fn close() -> bool {
         return false;
     }
     BUSY.set(true);
-    let closed = HOST.with_borrow_mut(|h| {
-        let Some(w) = h.active.take() else { return false };
-        h.last_close_ms = Some(now_ms());
-        w.fade_out();
-        h.fading.push(w);
-        true
-    });
+    let closed = HOST.with_borrow_mut(close_active);
     BUSY.set(false);
     closed
 }
@@ -206,13 +279,13 @@ pub fn set_theme(dev: &RenderDevice, theme: &Theme, pace: f32) {
         return;
     }
     HOST.with_borrow_mut(|h| {
+        h.dev = Some(dev.clone());
+        h.theme = theme.clone();
         if let Some(w) = h.active.as_mut() {
             if let Err(e) = w.set_theme(theme, pace) {
                 log::debug(&format!("startmenu theme update failed: {e}"));
             }
-            if let Err(e) = w.draw_shell(dev, &h.text, theme) {
-                log::debug(&format!("startmenu redraw failed: {e}"));
-            }
+            redraw_host(h);
         }
     });
 }
@@ -223,30 +296,40 @@ pub fn shutdown() {
         return;
     }
     BUSY.set(true);
-    let (active, fading) = HOST.with_borrow_mut(|h| (h.active.take(), std::mem::take(&mut h.fading)));
+    let (active, fading) = HOST.with_borrow_mut(|h| {
+        h.search.on_close();
+        h.hits.clear();
+        h.half_char = None;
+        h.tracking_leave = false;
+        h.dev = None;
+        (h.active.take(), std::mem::take(&mut h.fading))
+    });
     BUSY.set(false);
     drop(active);
     drop(fading);
 }
 
+fn active_dip(hwnd: HWND, lp: LPARAM) -> Option<(f32, f32)> {
+    let key = hwnd.0 as isize;
+    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+    HOST.with_borrow(|h| {
+        let w = h.active.as_ref().filter(|w| w.hwnd.0 as isize == key)?;
+        Some(w.to_dip(x, y))
+    })
+}
+
 /// Window procedure hook for `PixelPerchStartMenu`.
-pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<LRESULT> {
+pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if BUSY.get() {
         return None;
     }
+    let key = hwnd.0 as isize;
     match msg {
         WM_CLOSE => {
-            let key = hwnd.0 as isize;
             BUSY.set(true);
             let handled = HOST.with_borrow_mut(|h| {
-                let matches = h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key);
-                if matches {
-                    if let Some(w) = h.active.take() {
-                        h.last_close_ms = Some(now_ms());
-                        w.fade_out();
-                        h.fading.push(w);
-                    }
-                    true
+                if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                    close_active(h)
                 } else {
                     false
                 }
@@ -255,7 +338,6 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<LRE
             if handled { Some(LRESULT(0)) } else { None }
         }
         WM_TIMER if wp.0 == window::TIMER_FADE => {
-            let key = hwnd.0 as isize;
             unsafe {
                 let _ = KillTimer(Some(hwnd), window::TIMER_FADE);
             }
@@ -268,6 +350,147 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<LRE
             });
             BUSY.set(false);
             drop(dropped);
+            Some(LRESULT(0))
+        }
+        WM_KEYDOWN => {
+            let vk = VIRTUAL_KEY(wp.0 as u16);
+            match vk {
+                VK_ESCAPE => {
+                    let close_menu = HOST.with_borrow_mut(|h| {
+                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                            return false;
+                        }
+                        match h.search.on_escape() {
+                            search::EscapeOutcome::Cleared => {
+                                redraw_host(h);
+                                false
+                            }
+                            search::EscapeOutcome::Close => true,
+                        }
+                    });
+                    if close_menu {
+                        window::request_close(hwnd);
+                    }
+                    Some(LRESULT(0))
+                }
+                VK_RETURN => {
+                    let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+                    let plan = HOST.with_borrow_mut(|h| {
+                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                            return None;
+                        }
+                        h.search.plan_launch(h.search.selected(), ctrl, true)
+                    });
+                    run_launch_plan(plan, hwnd);
+                    Some(LRESULT(0))
+                }
+                VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                    HOST.with_borrow_mut(|h| {
+                        if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_key(vk) {
+                            redraw_host(h);
+                        }
+                    });
+                    Some(LRESULT(0))
+                }
+                _ => None,
+            }
+        }
+        WM_CHAR => {
+            let ch = HOST.with_borrow_mut(|h| {
+                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                    return None;
+                }
+                search::join_utf16(&mut h.half_char, wp.0 as u16)
+            });
+            let Some(c) = ch else { return Some(LRESULT(0)) };
+            if c == CTRL_V {
+                let text = crate::clipboard::watch::read_text(hwnd);
+                if let Some(t) = text {
+                    HOST.with_borrow_mut(|h| {
+                        if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_paste(&t) {
+                            redraw_host(h);
+                        }
+                    });
+                }
+            } else {
+                HOST.with_borrow_mut(|h| {
+                    if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_char(c) {
+                        redraw_host(h);
+                    }
+                });
+            }
+            Some(LRESULT(0))
+        }
+        WM_SYSCHAR => Some(LRESULT(0)),
+        WM_MOUSEMOVE => {
+            let (dx, dy) = active_dip(hwnd, lp)?;
+            let need_track = HOST.with_borrow(|h| !h.tracking_leave);
+            if need_track && window::track_mouse_leave(hwnd) {
+                HOST.with_borrow_mut(|h| h.tracking_leave = true);
+            }
+            HOST.with_borrow_mut(|h| {
+                let hover = h
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|hit| hit.rect.contains(dx, dy))
+                    .filter(|hit| hit.hoverable)
+                    .map(|hit| hit.rect);
+                let theme = h.theme.clone();
+                if let Some(w) = h.active.as_mut().filter(|w| w.hwnd.0 as isize == key) {
+                    w.show_hover(hover, &theme);
+                }
+            });
+            Some(LRESULT(0))
+        }
+        WM_MOUSELEAVE => {
+            HOST.with_borrow_mut(|h| {
+                h.tracking_leave = false;
+                let theme = h.theme.clone();
+                if let Some(w) = h.active.as_mut().filter(|w| w.hwnd.0 as isize == key) {
+                    w.show_hover(None, &theme);
+                }
+            });
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONDOWN => {
+            let (dx, dy) = active_dip(hwnd, lp)?;
+            let hit = HOST.with_borrow(|h| {
+                h.hits.iter().rev().find(|hit| hit.rect.contains(dx, dy)).map(|hit| hit.kind)
+            });
+            let Some(kind) = hit else { return Some(LRESULT(0)) };
+            match kind {
+                search::SearchHitKind::SearchBar => {
+                    HOST.with_borrow_mut(|h| {
+                        h.search.attach_focus(hwnd);
+                        redraw_host(h);
+                    });
+                    window::focus_hwnd(hwnd);
+                }
+                search::SearchHitKind::ClearSearch => {
+                    HOST.with_borrow_mut(|h| {
+                        h.search.clear_query();
+                        redraw_host(h);
+                    });
+                }
+                search::SearchHitKind::ResultOpen(i) => {
+                    let plan = HOST.with_borrow_mut(|h| h.search.plan_launch(i, false, false));
+                    run_launch_plan(plan, hwnd);
+                }
+                search::SearchHitKind::ResultShow(i) => {
+                    let plan = HOST.with_borrow_mut(|h| h.search.plan_launch(i, true, false));
+                    run_launch_plan(plan, hwnd);
+                }
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+            HOST.with_borrow_mut(|h| {
+                if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_wheel(delta) {
+                    redraw_host(h);
+                }
+            });
             Some(LRESULT(0))
         }
         _ => None,

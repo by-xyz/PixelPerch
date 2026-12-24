@@ -771,3 +771,7 @@ This replaces your settings, notes, tasks and reminders.	הפעולה מחליפ
 The backup couldn't be saved.	לא ניתן היה לשמור את הגיבוי.
 This is no PixelPerch backup, or it is damaged.	זה אינו גיבוי של PixelPerch, או שהוא פגום.
 The backup couldn't be restored. Nothing was changed.	לא ניתן היה לשחזר את הגיבוי. דבר לא השתנה.
+Search apps, files, settings...	חיפוש אפליקציות, קבצים, הגדרות...
+Best match	ההתאמה הטובה ביותר
+Settings & Windows tools	הגדרות וכלי Windows
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ ניווט · Enter פתיחה · Ctrl+Enter הצגת תיקייה · Esc ניקוי

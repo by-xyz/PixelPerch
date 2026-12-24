@@ -29,8 +29,12 @@ pub struct Shell(Sender<Ask>);
 
 impl Shell {
     pub fn start(tx: EventSender) -> Shell {
+        Self::start_with(tx, AppEvent::Search)
+    }
+
+    pub fn start_with(tx: EventSender, map: fn(News) -> AppEvent) -> Shell {
         let (ask, asked) = channel();
-        let spawned = std::thread::Builder::new().name("search-shell".into()).spawn(move || run(&asked, &tx));
+        let spawned = std::thread::Builder::new().name("search-shell".into()).spawn(move || run(&asked, &tx, map));
         if let Err(e) = spawned {
             log::debug(&format!("app search thread failed: {e}"));
         }
@@ -51,14 +55,14 @@ impl Shell {
     }
 }
 
-fn run(asked: &Receiver<Ask>, tx: &EventSender) {
+fn run(asked: &Receiver<Ask>, tx: &EventSender, map: fn(News) -> AppEvent) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     while let Ok(ask) = asked.recv() {
         match ask {
             Ask::Apps => match apps() {
-                Ok(list) => tx.send(AppEvent::Search(News::Apps(list))),
+                Ok(list) => tx.send(map(News::Apps(list))),
                 Err(e) => log::debug(&format!("listing apps failed: {e}")),
             },
             Ask::Windows { of, many } => {
@@ -69,13 +73,13 @@ fn run(asked: &Receiver<Ask>, tx: &EventSender) {
                 };
                 let list: Vec<_> = of.into_iter().filter_map(open).collect();
                 if !list.is_empty() {
-                    tx.send(AppEvent::Search(News::Windows(list)));
+                    tx.send(map(News::Windows(list)));
                 }
             }
             // Without an icon the row keeps its plain glyph.
             Ask::Icon { of, px } => {
                 if let Ok((w, h, pixels)) = icon_pixels(&of, px) {
-                    tx.send(AppEvent::Search(News::Icon { of, size: (w, h), pixels }));
+                    tx.send(map(News::Icon { of, size: (w, h), pixels }));
                 }
             }
         }

@@ -103,6 +103,8 @@ pub enum AppEvent {
     OpenControls,
     /// Found by the Search tab's background threads.
     Search(crate::search::News),
+    /// Found by the Start Menu's embedded search background threads.
+    StartMenuSearch(crate::search::News),
     /// A file was loaded for the preview.
     Preview(crate::preview::News),
     /// For the Tools tab.
