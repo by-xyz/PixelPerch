@@ -42,6 +42,7 @@ Background
 Backup
 Battery opens
 Behaviour
+Best match
 Black
 Bluetooth
 Bluetooth and devices
@@ -491,6 +492,7 @@ Screenshot key
 Screenshot taken
 Scroll over the dock to turn the volume
 Search
+Search apps, files, settings...
 Search key
 Search on the dock
 Search the web for “{}”
@@ -499,6 +501,7 @@ Secured
 Set up
 Setting up
 Settings
+Settings & Windows tools
 Settings and clipboard history live here
 Settings error
 Settings, notes, tasks and reminders in one file
@@ -763,3 +766,4 @@ under 1 min
 {}d
 {}h
 {}m
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear

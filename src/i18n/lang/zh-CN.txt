@@ -770,3 +770,7 @@ This replaces your settings, notes, tasks and reminders.	这会替换你的设�
 The backup couldn't be saved.	无法保存备份。
 This is no PixelPerch backup, or it is damaged.	这不是 PixelPerch 备份，或者文件已损坏。
 The backup couldn't be restored. Nothing was changed.	无法恢复备份。没有任何更改。
+Search apps, files, settings...	搜索应用、文件、设置...
+Best match	最佳匹配
+Settings & Windows tools	设置和 Windows 工具
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 导航 · Enter 打开 · Ctrl+Enter 显示文件夹 · Esc 清除

@@ -182,8 +182,12 @@ pub struct Files(Sender<(u64, String)>);
 
 impl Files {
     pub fn start(tx: EventSender) -> Files {
+        Self::start_with(tx, AppEvent::Search)
+    }
+
+    pub fn start_with(tx: EventSender, map: fn(News) -> AppEvent) -> Files {
         let (ask, asked) = channel();
-        let spawned = std::thread::Builder::new().name("search-files".into()).spawn(move || run(&asked, &tx));
+        let spawned = std::thread::Builder::new().name("search-files".into()).spawn(move || run(&asked, &tx, map));
         if let Err(e) = spawned {
             log::debug(&format!("file search thread failed: {e}"));
         }
@@ -196,7 +200,7 @@ impl Files {
     }
 }
 
-fn run(asked: &Receiver<(u64, String)>, tx: &EventSender) {
+fn run(asked: &Receiver<(u64, String)>, tx: &EventSender, map: fn(News) -> AppEvent) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -208,7 +212,7 @@ fn run(asked: &Receiver<(u64, String)>, tx: &EventSender) {
             (None, None) => Some(Vec::new()),
             (None, Some(sql)) => look(&mut index, &sql).inspect_err(|e| log::debug(&format!("file search failed: {e}"))).ok(),
         };
-        tx.send(AppEvent::Search(News::Files { asked: number, paths }));
+        tx.send(map(News::Files { asked: number, paths }));
     }
 }
 

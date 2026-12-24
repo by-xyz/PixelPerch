@@ -146,6 +146,54 @@ pub fn footer_rect(size_dip: (f32, f32)) -> RectF {
     RectF { x: 0.0, y: (size_dip.1 - h).max(0.0), w: size_dip.0, h }
 }
 
+/// Content and search layout constants (`docs/design/STARTMENU_SPEC.md`).
+pub const CONTENT_PAD_X: f32 = 28.0;
+pub const SEARCH_TOP_PAD: f32 = 22.0;
+pub const SEARCH_BAR_H: f32 = 42.0;
+pub const SEARCH_BAR_RADIUS: f32 = 21.0;
+pub const SEARCH_LIST_GAP: f32 = 12.0;
+pub const SEARCH_HINTS_H: f32 = 30.0;
+pub const LIST_PAD_X: f32 = 20.0;
+
+/// Search bar pill rectangle in DIPs.
+pub fn search_bar_rect(size_dip: (f32, f32)) -> RectF {
+    RectF {
+        x: CONTENT_PAD_X,
+        y: SEARCH_TOP_PAD,
+        w: (size_dip.0 - 2.0 * CONTENT_PAD_X).max(0.0),
+        h: SEARCH_BAR_H,
+    }
+}
+
+/// Keyboard hints strip directly above the footer in DIPs (`03-Search`).
+pub fn search_hints_rect(size_dip: (f32, f32)) -> RectF {
+    let footer = footer_rect(size_dip);
+    let h = SEARCH_HINTS_H.min(footer.y);
+    RectF {
+        x: CONTENT_PAD_X,
+        y: (footer.y - h).max(0.0),
+        w: (size_dip.0 - 2.0 * CONTENT_PAD_X).max(0.0),
+        h,
+    }
+}
+
+/// Main body rectangle below the search bar, above the hints strip (when
+/// showing results) or the footer (when showing home).
+pub fn search_body_rect(size_dip: (f32, f32), showing_results: bool) -> RectF {
+    let top = SEARCH_TOP_PAD + SEARCH_BAR_H + SEARCH_LIST_GAP;
+    let bottom = if showing_results {
+        search_hints_rect(size_dip).y
+    } else {
+        footer_rect(size_dip).y
+    };
+    RectF {
+        x: LIST_PAD_X,
+        y: top,
+        w: (size_dip.0 - 2.0 * LIST_PAD_X).max(0.0),
+        h: (bottom - top).max(0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +329,25 @@ mod tests {
 
         assert_eq!(footer_rect((620.0, 672.0)), RectF { x: 0.0, y: 616.0, w: 620.0, h: 56.0 });
         assert_eq!(footer_rect((620.0, 40.0)), RectF { x: 0.0, y: 0.0, w: 620.0, h: 40.0 });
+    }
+
+    #[test]
+    fn search_rects_fit_full_and_clamped_panels() {
+        let bar = search_bar_rect((620.0, 672.0));
+        assert_eq!(bar, RectF { x: 28.0, y: 22.0, w: 564.0, h: 42.0 });
+
+        let hints = search_hints_rect((620.0, 672.0));
+        assert_eq!(hints, RectF { x: 28.0, y: 586.0, w: 564.0, h: 30.0 });
+
+        let body_search = search_body_rect((620.0, 672.0), true);
+        assert_eq!(body_search, RectF { x: 20.0, y: 76.0, w: 580.0, h: 510.0 });
+
+        let body_home = search_body_rect((620.0, 672.0), false);
+        assert_eq!(body_home, RectF { x: 20.0, y: 76.0, w: 580.0, h: 540.0 });
+
+        let small_hints = search_hints_rect((620.0, 480.0));
+        assert_eq!(small_hints, RectF { x: 28.0, y: 394.0, w: 564.0, h: 30.0 });
+        let small_body = search_body_rect((620.0, 480.0), true);
+        assert_eq!(small_body, RectF { x: 20.0, y: 76.0, w: 580.0, h: 318.0 });
     }
 }

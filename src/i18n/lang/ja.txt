@@ -770,3 +770,7 @@ This replaces your settings, notes, tasks and reminders.	現在の設定、メ�
 The backup couldn't be saved.	バックアップを保存できませんでした。
 This is no PixelPerch backup, or it is damaged.	PixelPerch のバックアップではないか、壊れています。
 The backup couldn't be restored. Nothing was changed.	バックアップを復元できませんでした。何も変更されていません。
+Search apps, files, settings...	アプリ、ファイル、設定を検索...
+Best match	最も一致する項目
+Settings & Windows tools	設定と Windows ツール
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 移動 · Enter 開く · Ctrl+Enter フォルダーを表示 · Esc クリア

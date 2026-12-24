@@ -1633,6 +1633,7 @@ impl App {
             AppEvent::Run(cmd) => self.run_tray(cmd),
             AppEvent::OpenControls => self.open_controls(),
             AppEvent::CloseIsland => self.collapse(),
+            AppEvent::StartMenuSearch(news) => crate::startmenu::on_search_news(news, &self.dev),
             AppEvent::Tool(n) => {
                 self.on_tool(&n);
                 self.route_to_panels(&AppEvent::Tool(n));
@@ -2744,6 +2745,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         taskbar::shutdown();
+        crate::startmenu::shutdown();
         tools::convert::end();
         foreground::stop();
         popup::osd::stop();

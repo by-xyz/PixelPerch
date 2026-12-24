@@ -770,3 +770,7 @@ This replaces your settings, notes, tasks and reminders.	這會替換你的設�
 The backup couldn't be saved.	無法儲存備份。
 This is no PixelPerch backup, or it is damaged.	這不是 PixelPerch 備份，或者檔案已損壞。
 The backup couldn't be restored. Nothing was changed.	無法還原備份。沒有任何更改。
+Search apps, files, settings...	搜尋應用程式、檔案、設定...
+Best match	最佳相符項目
+Settings & Windows tools	設定與 Windows 工具
+↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 瀏覽 · Enter 開啟 · Ctrl+Enter 顯示資料夾 · Esc 清除

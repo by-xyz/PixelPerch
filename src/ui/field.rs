@@ -45,6 +45,15 @@ impl Keyboard {
         }
     }
 
+    /// Marks the keyboard active for `hwnd` when the caller brings `hwnd` to
+    /// the foreground itself (avoids re-entering window state during
+    /// `SetForegroundWindow`).
+    pub fn attach(&mut self, hwnd: HWND) {
+        self.active = true;
+        self.own = hwnd.0 as isize;
+        self.prev = None;
+    }
+
     /// Whether what is typed comes here: the user may have clicked into
     /// another window since.
     pub fn has_keyboard(&self) -> bool {
@@ -104,6 +113,10 @@ impl Field {
 
     pub fn focus(&mut self, hwnd: HWND) {
         self.keys.focus(hwnd);
+    }
+
+    pub fn attach(&mut self, hwnd: HWND) {
+        self.keys.attach(hwnd);
     }
 
     pub fn has_keyboard(&self) -> bool {
