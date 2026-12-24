@@ -29,6 +29,18 @@ const ICON_SIZE: f32 = 24.0;
 const ICON_PX: i32 = 32;
 const MOST_ICONS: usize = 300;
 const WINDOW_INDENT: f32 = 28.0;
+/// Age after which cached `shell:AppsFolder` entries are refreshed silently in the background.
+pub const APPS_STALE_MS: u64 = 60_000;
+
+/// Whether `shell:AppsFolder` should be queried (either cache is empty or older than `APPS_STALE_MS`).
+pub fn should_refresh_apps(has_apps: bool, apps_loaded_ms: Option<u64>, now_ms: u64) -> bool {
+    !has_apps || apps_loaded_ms.is_none_or(|t| now_ms.saturating_sub(t) >= APPS_STALE_MS)
+}
+
+/// Whether the `Files` (`SystemIndex` OLE DB) worker thread should be started lazily.
+pub fn should_start_files(has_index: bool, query: &str) -> bool {
+    !has_index && !query.trim().is_empty()
+}
 
 pub const HEADER_H: f32 = 26.0;
 pub const DIVIDER_H: f32 = 9.0;
@@ -299,6 +311,7 @@ pub struct SearchState {
     field: Field,
     apps: Vec<AppItem>,
     apps_generation: u64,
+    apps_loaded_ms: Option<u64>,
     files: Vec<String>,
     no_files: bool,
     asked: u64,
@@ -316,6 +329,7 @@ pub struct SearchState {
     windows: HashMap<String, Open>,
     windows_asked: HashSet<String>,
     many: Vec<String>,
+    tx: Option<EventSender>,
     shell: Option<Shell>,
     index: Option<Files>,
 }
@@ -332,6 +346,7 @@ impl SearchState {
             field: Field::with_room(MOST_TYPED),
             apps: Vec::new(),
             apps_generation: 0,
+            apps_loaded_ms: None,
             files: Vec::new(),
             no_files: false,
             asked: 0,
@@ -349,31 +364,52 @@ impl SearchState {
             windows: HashMap::new(),
             windows_asked: HashSet::new(),
             many: Vec::new(),
+            tx: None,
             shell: None,
             index: None,
         }
     }
 
-    /// Starts background workers and attaches the search field when the Start Menu opens.
-    pub fn on_open(&mut self, tx: &EventSender, new_window: &[String], hwnd: HWND) {
+    /// Starts the Shell worker and attaches the search field while keeping
+    /// warm `apps` and `icons` cached across quick open/close cycles.
+    /// The `Files` index thread is started lazily on the first non-empty query.
+    pub fn on_open(&mut self, tx: &EventSender, new_window: &[String], hwnd: HWND, now_ms: u64) {
         self.reset_state();
-        self.apps_generation = self.apps_generation.wrapping_add(1);
         self.many = new_window.to_vec();
         self.recent = Recent::load(data_dir().join("search.json"));
+        self.tx = Some(tx.clone());
         let shell = Shell::start_with(tx.clone(), AppEvent::StartMenuSearch);
-        shell.apps();
+        if should_refresh_apps(!self.apps.is_empty(), self.apps_loaded_ms, now_ms) {
+            shell.apps();
+        }
         self.shell = Some(shell);
-        self.index = Some(Files::start_with(tx.clone(), AppEvent::StartMenuSearch));
+        self.index = None;
         self.field.attach(hwnd);
     }
 
-    /// Stops background workers and frees memory when the Start Menu closes.
+    /// Stops background workers while keeping `apps` and `icons` warm for
+    /// instant reopen. In-flight icon requests that never arrived are pruned
+    /// so they can be retried on the next open.
     pub fn on_close(&mut self) {
         self.shell = None;
         self.index = None;
+        self.tx = None;
         self.field.let_go();
         self.reset_state();
+        self.icons_asked.retain(|k| self.icons.contains_key(k));
+    }
+
+    /// Releases cached GPU icon bitmaps after the Start Menu stays hidden for idle rest.
+    pub fn on_idle_rest(&mut self) {
+        self.icons.clear();
+        self.icons_asked.clear();
+    }
+
+    /// Stops workers and drops all cached apps and GPU bitmaps (app exit / GPU lost).
+    pub fn on_shutdown(&mut self) {
+        self.on_close();
         self.apps.clear();
+        self.apps_loaded_ms = None;
         self.apps_generation = self.apps_generation.wrapping_add(1);
         self.icons.clear();
         self.icons_asked.clear();
@@ -488,8 +524,17 @@ impl SearchState {
         }
     }
 
+    fn ensure_files_index(&mut self) {
+        if should_start_files(self.index.is_some(), &self.field.text)
+            && let Some(tx) = &self.tx
+        {
+            self.index = Some(Files::start_with(tx.clone(), AppEvent::StartMenuSearch));
+        }
+    }
+
     fn look(&mut self) {
         self.asked = self.asked.wrapping_add(1);
+        self.ensure_files_index();
         if let Some(index) = &self.index {
             index.ask(self.asked, &self.field.text);
         }
@@ -656,9 +701,13 @@ impl SearchState {
     }
 
     /// Applies an asynchronous `AppEvent::StartMenuSearch` update.
-    pub fn on_news(&mut self, news: News, dev: &RenderDevice) -> bool {
+    pub fn on_news(&mut self, news: News, dev: &RenderDevice, now_ms: u64) -> bool {
         match news {
             News::Apps(list) => {
+                self.apps_loaded_ms = Some(now_ms);
+                if self.apps == list {
+                    return false;
+                }
                 self.apps = list;
                 self.apps_generation = self.apps_generation.wrapping_add(1);
                 self.refresh();
@@ -1117,5 +1166,49 @@ mod tests {
             s.files = vec!["D:\\wrong\\report.txt".into()];
         }
         assert_eq!(s.files, vec!["D:\\old\\report.txt".to_string()]);
+    }
+
+    #[test]
+    fn warm_cache_refresh_and_lazy_files_rules() {
+        assert!(should_refresh_apps(false, None, 0));
+        assert!(should_refresh_apps(false, Some(10_000), 10_500));
+        assert!(should_refresh_apps(true, None, 10_500));
+        assert!(!should_refresh_apps(true, Some(10_000), 10_000 + APPS_STALE_MS - 1));
+        assert!(should_refresh_apps(true, Some(10_000), 10_000 + APPS_STALE_MS));
+
+        assert!(!should_start_files(false, ""));
+        assert!(!should_start_files(false, "   "));
+        assert!(should_start_files(false, "re"));
+        assert!(!should_start_files(true, "re"));
+    }
+
+    #[test]
+    fn on_close_keeps_apps_and_prunes_pending_icons_while_idle_rest_and_shutdown_evict() {
+        let mut s = SearchState::new();
+        s.apps = vec![AppItem { name: "Notepad".into(), id: "notepad".into() }];
+        s.apps_loaded_ms = Some(1_000);
+        s.apps_generation = 3;
+        s.icons_asked.insert("pending-icon".into());
+
+        // Closing keeps warm apps and timestamp, and drops unfulfilled icon requests.
+        s.on_close();
+        assert_eq!(s.apps.len(), 1);
+        assert_eq!(s.apps_loaded_ms, Some(1_000));
+        assert_eq!(s.apps_generation, 3);
+        assert!(!s.icons_asked.contains("pending-icon"));
+        assert!(s.index.is_none());
+
+        // Idle rest clears GPU icon caches while keeping apps warm.
+        s.icons_asked.insert("cached-icon".into());
+        s.on_idle_rest();
+        assert!(s.icons.is_empty());
+        assert!(s.icons_asked.is_empty());
+        assert_eq!(s.apps.len(), 1);
+
+        // Shutdown clears everything and bumps apps_generation.
+        s.on_shutdown();
+        assert!(s.apps.is_empty());
+        assert_eq!(s.apps_loaded_ms, None);
+        assert_eq!(s.apps_generation, 4);
     }
 }

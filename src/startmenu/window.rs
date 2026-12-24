@@ -9,11 +9,12 @@ use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAtt
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongW, HWND_TOPMOST,
-    IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongW, HWND_TOPMOST,
+    IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SetWindowLongW, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
@@ -26,12 +27,25 @@ use crate::render::island::IslandVisual;
 use crate::ui::painter::{Painter, TextCache, draw_on};
 
 pub const CLASS: PCWSTR = w!("PixelPerchStartMenu");
-/// Base fade-out duration before a dismissed Start Menu window is destroyed (ms).
+/// Base fade-out duration before a dismissed Start Menu window hides (ms).
 pub const FADE_MS: u32 = 160;
+/// Idle duration while hidden before cached GPU icon bitmaps are released (ms).
+pub const IDLE_REST_MS: u32 = 30_000;
 pub(crate) const TIMER_FADE: usize = 1;
-/// Hover highlight styling from `docs/design/STARTMENU_SPEC.md`.
-const HOVER_RADIUS: f32 = 11.0;
+pub(crate) const TIMER_IDLE_REST: usize = 2;
+/// Default hover highlight corner radius from `docs/design/STARTMENU_SPEC.md`.
+pub(crate) const HOVER_RADIUS: f32 = 11.0;
 const HOVER_ALPHA: u8 = 0x18;
+
+/// Returns `(moved_or_resized, resized_or_rescaled)` comparing the persistent
+/// window's current placement and DPI scale against the requested ones.
+pub fn needs_reposition(current_rect: RectI, current_scale: f32, next_rect: RectI, next_scale: f32) -> (bool, bool) {
+    let size_or_scale = current_rect.width() != next_rect.width()
+        || current_rect.height() != next_rect.height()
+        || (current_scale - next_scale).abs() > 0.001;
+    let pos_changed = current_rect.left != next_rect.left || current_rect.top != next_rect.top;
+    (pos_changed || size_or_scale, size_or_scale)
+}
 
 /// Whether host backdrop blur is enabled for `theme` on the given platform state.
 pub fn uses_backdrop_blur(theme: &Theme, is_win11: bool, transparency: bool) -> bool {
@@ -81,7 +95,6 @@ fn register_class() {
         let Ok(instance) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -100,6 +113,28 @@ pub(crate) fn activate_hwnd(hwnd: HWND) {
     }
 }
 
+/// Hides `hwnd` without destroying it. Call outside `HOST` borrows.
+pub(crate) fn hide_hwnd(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Repositions/resizes `hwnd` without activating it. Call outside `HOST` borrows.
+pub(crate) fn move_hwnd(hwnd: HWND, rect: RectI) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            rect.left,
+            rect.top,
+            rect.width().max(1),
+            rect.height().max(1),
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
 /// Gives keyboard focus to `hwnd`. Call outside `HOST` borrows.
 pub(crate) fn focus_hwnd(hwnd: HWND) {
     unsafe {
@@ -107,10 +142,10 @@ pub(crate) fn focus_hwnd(hwnd: HWND) {
     }
 }
 
-/// Requests closing `hwnd` asynchronously. Call outside `HOST` borrows.
-pub(crate) fn request_close(hwnd: HWND) {
+/// Requests closing `hwnd` asynchronously for generation `open_gen`. Call outside `HOST` borrows.
+pub(crate) fn request_close(hwnd: HWND, open_gen: usize) {
     unsafe {
-        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(open_gen), LPARAM(0));
     }
 }
 
@@ -127,7 +162,9 @@ pub(crate) fn track_mouse_leave(hwnd: HWND) -> bool {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_ACTIVATE && (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
-        request_close(hwnd);
+        if let Some(open_gen) = super::active_open_gen(hwnd) {
+            request_close(hwnd, open_gen);
+        }
         return LRESULT(0);
     }
     if let Some(r) = super::route(hwnd, msg, wp, lp) {
@@ -149,6 +186,7 @@ pub struct StartMenuWindow {
     pub rect: RectI,
     origin: Vector2,
     pace: f32,
+    last_theme: Theme,
 }
 
 impl StartMenuWindow {
@@ -204,6 +242,7 @@ impl StartMenuWindow {
                 rect: placement.rect,
                 origin: Vector2 { x: placement.origin_px.0, y: placement.origin_px.1 },
                 pace,
+                last_theme: theme.clone(),
             }),
             Err(e) => {
                 unsafe {
@@ -234,8 +273,65 @@ impl StartMenuWindow {
     /// Updates the theme backdrop and animation pace live.
     pub fn set_theme(&mut self, theme: &Theme, pace: f32) -> Result<()> {
         self.pace = pace;
+        self.last_theme = theme.clone();
         self.visual.set_pace(pace);
         self.visual.set_theme(theme)
+    }
+
+    /// Stops pending fade-out and idle-rest timers.
+    pub fn cancel_timers(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FADE);
+            let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_REST);
+        }
+    }
+
+    /// Arms the idle rest timer to release GPU icon bitmaps after `IDLE_REST_MS` hidden.
+    pub fn arm_idle_rest(&self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_IDLE_REST, IDLE_REST_MS, None);
+        }
+    }
+
+    /// Prepares the persistent window for an instant reopen: cancels fade/rest
+    /// timers, restores hit-testing/activation styles, resizes the surface only
+    /// when dimensions or DPI scale changed, and updates theme/pace if needed.
+    /// Returns `Some(rect)` when the caller should move/resize the native HWND
+    /// outside any `HOST` borrow.
+    pub fn prepare_reopen(
+        &mut self,
+        dev: &RenderDevice,
+        theme: &Theme,
+        placement: Placement,
+        scale: f32,
+        pace: f32,
+    ) -> Result<Option<RectI>> {
+        self.cancel_timers();
+        unsafe {
+            let ex = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let next = ex & !(WS_EX_TRANSPARENT.0 as i32 | WS_EX_NOACTIVATE.0 as i32);
+            if next != ex {
+                let _ = SetWindowLongW(self.hwnd, GWL_EXSTYLE, next);
+            }
+        }
+        self.origin = Vector2 { x: placement.origin_px.0, y: placement.origin_px.1 };
+        let s = scale.max(0.5);
+        let (moved_or_resized, resized_or_rescaled) = needs_reposition(self.rect, self.scale, placement.rect, s);
+        if moved_or_resized {
+            self.rect = placement.rect;
+            self.size = placement.size_dip;
+            self.scale = s;
+        }
+        if resized_or_rescaled {
+            let (w, h) = (placement.rect.width().max(1) as f32, placement.rect.height().max(1) as f32);
+            self.visual.resize_content(dev, w, h)?;
+            self.visual.set_shape(Vector2 { x: w, y: h }, Vector2 { x: 0.0, y: 0.0 }, PANEL_RADIUS * s, None, 0.0, false)?;
+        }
+        if &self.last_theme != theme || (self.pace - pace).abs() > 0.001 {
+            self.set_theme(theme, pace)?;
+        }
+        self.show_hover(None, theme);
+        Ok(moved_or_resized.then_some(placement.rect))
     }
 
     /// Plays the spring pop-in animation without pumping foreground messages.
@@ -268,14 +364,18 @@ impl StartMenuWindow {
         }
     }
 
-    /// Moves the compositor hover highlight to `r` (DIP), or fades it out.
-    pub fn show_hover(&mut self, r: Option<RectF>, theme: &Theme) {
+    /// Moves the compositor hover highlight to `(rect, radius_dip)`, or fades it out.
+    pub fn show_hover(&mut self, hover: Option<(RectF, f32)>, theme: &Theme) {
         let s = self.scale;
-        let px = r
-            .map(|r| self.shown_at(r))
-            .map(|r| RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s });
+        let (px, radius) = match hover {
+            Some((r, rad)) => {
+                let vis = self.shown_at(r);
+                (Some(RectF { x: vis.x * s, y: vis.y * s, w: vis.w * s, h: vis.h * s }), rad * s)
+            }
+            None => (None, HOVER_RADIUS * s),
+        };
         let col = Rgba(theme.text.0, theme.text.1, theme.text.2, HOVER_ALPHA);
-        if let Err(e) = self.visual.set_highlight_now(px, HOVER_RADIUS * s, col) {
+        if let Err(e) = self.visual.set_highlight_now(px, radius, col) {
             log::debug(&format!("startmenu hover highlight failed: {e}"));
         }
     }
@@ -299,6 +399,7 @@ impl Drop for StartMenuWindow {
     fn drop(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_FADE);
+            let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_REST);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -338,5 +439,19 @@ mod tests {
         };
         assert_eq!(shell_rim_color(&light), Rgba(0x1C, 0x1C, 0x1E, RIM_ALPHA));
         assert_eq!(footer_fill_color(&light), Rgba(0x00, 0x00, 0x00, 0x10));
+    }
+
+    #[test]
+    fn needs_reposition_distinguishes_unchanged_move_and_resize_or_rescale() {
+        let base = RectI { left: 100, top: 200, right: 720, bottom: 872 };
+        assert_eq!(needs_reposition(base, 1.0, base, 1.0), (false, false));
+
+        let moved = RectI { left: 140, top: 200, right: 760, bottom: 872 };
+        assert_eq!(needs_reposition(base, 1.0, moved, 1.0), (true, false));
+
+        let resized = RectI { left: 100, top: 200, right: 720, bottom: 800 };
+        assert_eq!(needs_reposition(base, 1.0, resized, 1.0), (true, true));
+
+        assert_eq!(needs_reposition(base, 1.0, base, 1.25), (true, true));
     }
 }

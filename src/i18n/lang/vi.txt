@@ -798,3 +798,5 @@ Show recent items	Hiện mục gần đây
 Show recently opened apps and files below pinned apps	Hiện ứng dụng và tệp mở gần đây bên dưới ứng dụng đã ghim
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Nhấn một lần phím Windows để mở Menu Start PixelPerch; Win+E, Win+D và các phím tắt khác vẫn hoạt động
 Start Menu alignment	Căn chỉnh Menu Start
+Start Menu	Menu Start
+Floating glass Start Menu, pinned apps and search	Menu Start kính nổi, ứng dụng đã ghim và tìm kiếm

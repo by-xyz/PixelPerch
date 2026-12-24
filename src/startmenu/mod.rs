@@ -50,11 +50,19 @@ pub enum ToggleOutcome {
 }
 
 /// Decides whether a toggle request should close, open, or ignore.
-pub fn decide_toggle(is_open: bool, enabled: bool, last_close_ms: Option<u64>, now_ms: u64, fullscreen: bool) -> ToggleOutcome {
+/// The 300 ms reopen debounce only applies to Glass Dock clicks (`from_dock`).
+pub fn decide_toggle(
+    is_open: bool,
+    enabled: bool,
+    last_close_ms: Option<u64>,
+    now_ms: u64,
+    fullscreen: bool,
+    from_dock: bool,
+) -> ToggleOutcome {
     if is_open {
         return ToggleOutcome::Close;
     }
-    if !enabled || fullscreen || !should_reopen(last_close_ms, now_ms) {
+    if !enabled || fullscreen || (from_dock && !should_reopen(last_close_ms, now_ms)) {
         return ToggleOutcome::Ignore;
     }
     ToggleOutcome::Open
@@ -88,6 +96,7 @@ pub struct OpenParams<'a> {
     pub pace: f32,
     pub tx: &'a EventSender,
     pub new_window: &'a [String],
+    pub from_dock: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,13 +112,52 @@ struct MenuHit {
     rect: RectF,
     kind: MenuHitKind,
     hoverable: bool,
+    radius: f32,
+}
+
+fn hover_radius(kind: MenuHitKind) -> f32 {
+    match kind {
+        MenuHitKind::Home(
+            view::HomeHitKind::ShowAllApps
+            | view::HomeHitKind::ShowPinned
+            | view::HomeHitKind::ClearRecent
+            | view::HomeHitKind::LaunchAllApp(_),
+        ) => 8.0,
+        MenuHitKind::Home(view::HomeHitKind::TogglePinAllApp(_) | view::HomeHitKind::ContextItem(_)) => 7.0,
+        MenuHitKind::Home(view::HomeHitKind::LaunchPinned(_) | view::HomeHitKind::LaunchRecent(_)) => 11.0,
+        MenuHitKind::Search(search::SearchHitKind::ClearSearch) => 14.0,
+        MenuHitKind::Search(search::SearchHitKind::ResultOpen(_)) => 10.0,
+        MenuHitKind::Search(search::SearchHitKind::ResultShow(_)) => 8.0,
+        MenuHitKind::Footer(_) => 9.0,
+        _ => window::HOVER_RADIUS,
+    }
+}
+
+fn resolve_hover(hits: &[MenuHit], cursor: Option<(f32, f32)>) -> Option<(RectF, f32)> {
+    let (dx, dy) = cursor?;
+    hits.iter()
+        .rev()
+        .find(|hit| hit.rect.contains(dx, dy))
+        .filter(|hit| hit.hoverable)
+        .map(|hit| (hit.rect, hit.radius))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum WindowPhase {
+    #[default]
+    Hidden,
+    Open,
+    Fading,
 }
 
 #[derive(Default)]
 struct StartMenuHost {
-    active: Option<StartMenuWindow>,
-    fading: Vec<StartMenuWindow>,
+    window: Option<StartMenuWindow>,
+    phase: WindowPhase,
+    open_gen: usize,
     last_close_ms: Option<u64>,
+    cursor_dip: Option<(f32, f32)>,
+    last_hover: Option<(RectF, f32)>,
     text: TextCache,
     dev: Option<RenderDevice>,
     theme: Theme,
@@ -130,8 +178,25 @@ fn now_ms() -> u64 {
     unsafe { GetTickCount64() }
 }
 
+fn sync_hover(h: &mut StartMenuHost) {
+    if h.phase != WindowPhase::Open {
+        return;
+    }
+    let next = resolve_hover(&h.hits, h.cursor_dip);
+    if next != h.last_hover {
+        h.last_hover = next;
+        let theme = h.theme.clone();
+        if let Some(w) = h.window.as_mut() {
+            w.show_hover(next, &theme);
+        }
+    }
+}
+
 fn redraw_host(h: &mut StartMenuHost) {
-    let (Some(win), Some(dev)) = (h.active.as_ref(), h.dev.as_ref()) else { return };
+    if h.phase != WindowPhase::Open {
+        return;
+    }
+    let (Some(win), Some(dev)) = (h.window.as_ref(), h.dev.as_ref()) else { return };
     let size = win.size;
     let theme = h.theme.clone();
     let mut search_hits = Vec::new();
@@ -156,42 +221,55 @@ fn redraw_host(h: &mut StartMenuHost) {
     let mut hits = Vec::with_capacity(
         search_hits.len() + home_hits.len() + footer_hits.len() + power_hits.len(),
     );
-    hits.extend(search_hits.into_iter().map(|s| MenuHit {
-        rect: s.rect,
-        kind: MenuHitKind::Search(s.kind),
-        hoverable: s.hoverable,
+    hits.extend(search_hits.into_iter().map(|s| {
+        let kind = MenuHitKind::Search(s.kind);
+        MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
     }));
-    hits.extend(home_hits.into_iter().map(|s| MenuHit {
-        rect: s.rect,
-        kind: MenuHitKind::Home(s.kind),
-        hoverable: s.hoverable,
+    hits.extend(home_hits.into_iter().map(|s| {
+        let kind = MenuHitKind::Home(s.kind);
+        MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
     }));
-    hits.extend(footer_hits.into_iter().map(|s| MenuHit {
-        rect: s.rect,
-        kind: MenuHitKind::Footer(s.kind),
-        hoverable: s.hoverable,
+    hits.extend(footer_hits.into_iter().map(|s| {
+        let kind = MenuHitKind::Footer(s.kind);
+        MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
     }));
-    hits.extend(power_hits.into_iter().map(|s| MenuHit {
-        rect: s.rect,
-        kind: MenuHitKind::Power(s.kind),
-        hoverable: s.hoverable,
+    hits.extend(power_hits.into_iter().map(|s| {
+        let kind = MenuHitKind::Power(s.kind);
+        MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
     }));
     h.hits = hits;
+    sync_hover(h);
 }
 
 fn close_active(h: &mut StartMenuHost) -> bool {
-    let Some(w) = h.active.take() else { return false };
+    if h.phase != WindowPhase::Open {
+        return false;
+    }
     h.search.on_close();
     h.home.on_close();
     h.power.on_close();
     h.hits.clear();
     h.half_char = None;
     h.tracking_leave = false;
-    h.dev = None;
+    h.cursor_dip = None;
+    h.last_hover = None;
+    h.phase = WindowPhase::Fading;
     h.last_close_ms = Some(now_ms());
-    w.fade_out();
-    h.fading.push(w);
+    let theme = h.theme.clone();
+    if let Some(w) = h.window.as_mut() {
+        w.show_hover(None, &theme);
+        w.fade_out();
+        w.arm_idle_rest();
+    }
     true
+}
+
+/// Returns the active open generation if `hwnd` is the currently open Start Menu window.
+pub(crate) fn active_open_gen(hwnd: HWND) -> Option<usize> {
+    HOST.with_borrow(|h| {
+        (h.phase == WindowPhase::Open && h.window.as_ref().is_some_and(|w| w.hwnd == hwnd))
+            .then_some(h.open_gen)
+    })
 }
 
 fn run_power_dispatch(dispatch: power::PowerDispatch) {
@@ -231,28 +309,27 @@ fn run_launch_plan(plan: Option<search::LaunchPlan>, hwnd: HWND) {
     }
 }
 
-/// Whether a Start Menu window is currently open (not counting fading-out windows).
+/// Whether the Start Menu window is currently open (not counting fading-out or hidden).
 pub fn is_open() -> bool {
-    HOST.with_borrow(|h| h.active.is_some())
+    HOST.with_borrow(|h| h.phase == WindowPhase::Open)
 }
 
-/// Whether `hwnd` belongs to the active or a fading Start Menu window.
+/// Whether `hwnd` belongs to the persistent Start Menu window.
 pub fn is_window(hwnd: isize) -> bool {
-    HOST.with_borrow(|h| {
-        h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == hwnd)
-            || h.fading.iter().any(|w| w.hwnd.0 as isize == hwnd)
-    })
+    HOST.with_borrow(|h| h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == hwnd))
 }
 
 /// Opens the Start Menu on the target monitor, returning `true` if opened.
-/// Does nothing when disabled, blocked by a fullscreen app, or inside the
-/// 300 ms reopen debounce window.
+/// Reuses the persistent `StartMenuWindow` across open/close cycles.
+/// Applies the 300 ms reopen debounce only when `params.from_dock` is true.
 pub fn open(params: &OpenParams<'_>) -> bool {
     if !params.cfg.enabled || BUSY.get() {
         return false;
     }
-    let (already_open, last_close_ms) = HOST.with_borrow(|h| (h.active.is_some(), h.last_close_ms));
-    if already_open || !should_reopen(last_close_ms, now_ms()) {
+    let (already_open, last_close_ms, has_window) = HOST.with_borrow(|h| {
+        (h.phase == WindowPhase::Open, h.last_close_ms, h.window.is_some())
+    });
+    if already_open || (params.from_dock && !should_reopen(last_close_ms, now_ms())) {
         return false;
     }
     if is_fullscreen_active(params.monitor) {
@@ -271,44 +348,72 @@ pub fn open(params: &OpenParams<'_>) -> bool {
         params.monitor.scale,
     );
 
-    // Create the window outside the RefCell borrow so Win32 messages never re-enter HOST.
-    let win = match StartMenuWindow::open(params.dev, params.theme, placement, params.monitor.scale, params.pace) {
-        Ok(w) => w,
-        Err(e) => {
-            log::debug(&format!("startmenu open failed: {e}"));
-            return false;
+    // Create the persistent window outside the RefCell borrow so Win32 messages never re-enter HOST.
+    let created = if has_window {
+        None
+    } else {
+        match StartMenuWindow::open(params.dev, params.theme, placement, params.monitor.scale, params.pace) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                log::debug(&format!("startmenu open failed: {e}"));
+                return false;
+            }
         }
     };
-    let hwnd = win.hwnd;
+
+    let mut target_hwnd = None;
+    let mut move_rect = None;
+    let mut opened = false;
+    let t = now_ms();
 
     BUSY.set(true);
     HOST.with_borrow_mut(|h| {
-        if let Some(old) = h.active.take() {
-            h.search.on_close();
-            h.home.on_close();
-            h.power.on_close();
-            old.fade_out();
-            h.fading.push(old);
+        if let Some(w) = created {
+            h.window = Some(w);
+        } else if let Some(w) = h.window.as_mut() {
+            match w.prepare_reopen(params.dev, params.theme, placement, params.monitor.scale, params.pace) {
+                Ok(rect) => move_rect = rect,
+                Err(e) => {
+                    log::debug(&format!("startmenu reopen prepare failed: {e}"));
+                    return;
+                }
+            }
+        } else {
+            return;
         }
+        let hwnd = h.window.as_ref().expect("startmenu window").hwnd;
+        h.open_gen = h.open_gen.wrapping_add(1);
+        if h.open_gen == 0 {
+            h.open_gen = 1;
+        }
+        h.phase = WindowPhase::Open;
         h.dev = Some(params.dev.clone());
         h.theme = params.theme.clone();
         h.hits.clear();
         h.half_char = None;
         h.tracking_leave = false;
+        h.cursor_dip = None;
+        h.last_hover = None;
         h.home.on_open(params.cfg);
         h.power.on_open();
-        h.search.on_open(params.tx, params.new_window, hwnd);
-        h.active = Some(win);
+        h.search.on_open(params.tx, params.new_window, hwnd, t);
         redraw_host(h);
-        if let Some(w) = &h.active {
+        if let Some(w) = &h.window {
             w.pop_in();
         }
+        target_hwnd = Some(hwnd);
+        opened = true;
     });
     BUSY.set(false);
 
-    // Activate outside the borrow since SetWindowPos/SetForegroundWindow pump messages.
-    window::activate_hwnd(hwnd);
-    true
+    if let Some(hwnd) = target_hwnd {
+        // Move/activate outside the borrow since SetWindowPos/SetForegroundWindow pump messages.
+        if let Some(rect) = move_rect {
+            window::move_hwnd(hwnd, rect);
+        }
+        window::activate_hwnd(hwnd);
+    }
+    opened
 }
 
 /// Delivers asynchronous Start Menu search results from background workers.
@@ -316,8 +421,9 @@ pub fn on_search_news(news: News, dev: &RenderDevice) {
     if BUSY.get() {
         return;
     }
+    let t = now_ms();
     HOST.with_borrow_mut(|h| {
-        if h.active.is_some() && h.search.on_news(news, dev) {
+        if h.phase == WindowPhase::Open && h.search.on_news(news, dev, t) {
             redraw_host(h);
         }
     });
@@ -337,20 +443,20 @@ pub fn close() -> bool {
 
 /// Toggles the Start Menu: closes if open, otherwise opens if allowed.
 pub fn toggle(params: &OpenParams<'_>) -> bool {
-    let (open_now, last_close_ms) = HOST.with_borrow(|h| (h.active.is_some(), h.last_close_ms));
+    let (open_now, last_close_ms) = HOST.with_borrow(|h| (h.phase == WindowPhase::Open, h.last_close_ms));
     let fs = if open_now || !params.cfg.enabled {
         false
     } else {
         is_fullscreen_active(params.monitor)
     };
-    match decide_toggle(open_now, params.cfg.enabled, last_close_ms, now_ms(), fs) {
+    match decide_toggle(open_now, params.cfg.enabled, last_close_ms, now_ms(), fs, params.from_dock) {
         ToggleOutcome::Close => close(),
         ToggleOutcome::Open => open(params),
         ToggleOutcome::Ignore => false,
     }
 }
 
-/// Updates the active Start Menu's theme and animation pace.
+/// Updates the Start Menu's theme and animation pace.
 pub fn set_theme(dev: &RenderDevice, theme: &Theme, pace: f32) {
     if BUSY.get() {
         return;
@@ -358,41 +464,50 @@ pub fn set_theme(dev: &RenderDevice, theme: &Theme, pace: f32) {
     HOST.with_borrow_mut(|h| {
         h.dev = Some(dev.clone());
         h.theme = theme.clone();
-        if let Some(w) = h.active.as_mut() {
+        h.last_hover = None;
+        if let Some(w) = h.window.as_mut() {
             if let Err(e) = w.set_theme(theme, pace) {
                 log::debug(&format!("startmenu theme update failed: {e}"));
             }
-            redraw_host(h);
+            if h.phase == WindowPhase::Open {
+                redraw_host(h);
+            }
         }
     });
 }
 
-/// Immediately destroys any active or fading Start Menu windows (called on app exit).
+/// Immediately destroys the persistent Start Menu window and frees all caches
+/// (called on app exit or GPU device loss).
 pub fn shutdown() {
     if BUSY.get() {
         return;
     }
     BUSY.set(true);
-    let (active, fading) = HOST.with_borrow_mut(|h| {
-        h.search.on_close();
-        h.home.on_close();
+    let win = HOST.with_borrow_mut(|h| {
+        h.search.on_shutdown();
+        h.home.on_shutdown();
         h.power.on_close();
+        h.phase = WindowPhase::Hidden;
         h.hits.clear();
         h.half_char = None;
         h.tracking_leave = false;
+        h.cursor_dip = None;
+        h.last_hover = None;
         h.dev = None;
-        (h.active.take(), std::mem::take(&mut h.fading))
+        h.window.take()
     });
     BUSY.set(false);
-    drop(active);
-    drop(fading);
+    drop(win);
 }
 
 fn active_dip(hwnd: HWND, lp: LPARAM) -> Option<(f32, f32)> {
     let key = hwnd.0 as isize;
     let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
     HOST.with_borrow(|h| {
-        let w = h.active.as_ref().filter(|w| w.hwnd.0 as isize == key)?;
+        if h.phase != WindowPhase::Open {
+            return None;
+        }
+        let w = h.window.as_ref().filter(|w| w.hwnd.0 as isize == key)?;
         Some(w.to_dip(x, y))
     })
 }
@@ -407,7 +522,11 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_CLOSE => {
             BUSY.set(true);
             let handled = HOST.with_borrow_mut(|h| {
-                if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                let matches_gen = wp.0 == 0 || wp.0 == h.open_gen;
+                if matches_gen
+                    && h.phase == WindowPhase::Open
+                    && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
                     close_active(h)
                 } else {
                     false
@@ -421,23 +540,52 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 let _ = KillTimer(Some(hwnd), window::TIMER_FADE);
             }
             BUSY.set(true);
-            let dropped = HOST.with_borrow_mut(|h| {
-                h.fading
-                    .iter()
-                    .position(|w| w.hwnd.0 as isize == key)
-                    .map(|idx| h.fading.swap_remove(idx))
+            let should_hide = HOST.with_borrow_mut(|h| {
+                if h.phase == WindowPhase::Fading
+                    && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
+                    h.phase = WindowPhase::Hidden;
+                    h.last_hover = None;
+                    let theme = h.theme.clone();
+                    if let Some(w) = h.window.as_mut() {
+                        w.show_hover(None, &theme);
+                    }
+                    true
+                } else {
+                    false
+                }
             });
             BUSY.set(false);
-            drop(dropped);
+            if should_hide {
+                window::hide_hwnd(hwnd);
+            }
+            Some(LRESULT(0))
+        }
+        WM_TIMER if wp.0 == window::TIMER_IDLE_REST => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), window::TIMER_IDLE_REST);
+            }
+            BUSY.set(true);
+            HOST.with_borrow_mut(|h| {
+                if h.phase == WindowPhase::Hidden
+                    && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
+                    h.search.on_idle_rest();
+                    h.dev = None;
+                }
+            });
+            BUSY.set(false);
             Some(LRESULT(0))
         }
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(wp.0 as u16);
             match vk {
                 VK_ESCAPE => {
-                    let close_menu = HOST.with_borrow_mut(|h| {
-                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
-                            return false;
+                    let close_gen = HOST.with_borrow_mut(|h| {
+                        if h.phase != WindowPhase::Open
+                            || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                        {
+                            return None;
                         }
                         match power::decide_menu_escape(
                             h.power.is_open(),
@@ -448,34 +596,37 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                             power::MenuEscape::DismissPowerMenu => {
                                 h.power.close();
                                 redraw_host(h);
-                                false
+                                None
                             }
                             power::MenuEscape::ClearSearch => {
                                 h.search.clear_query();
                                 redraw_host(h);
-                                false
+                                None
                             }
                             power::MenuEscape::DismissContextMenu => {
                                 h.home.close_context_menu();
                                 redraw_host(h);
-                                false
+                                None
                             }
                             power::MenuEscape::BackToPinned => {
                                 h.home.set_mode(view::HomeMode::Pinned);
                                 redraw_host(h);
-                                false
+                                None
                             }
-                            power::MenuEscape::CloseMenu => true,
+                            power::MenuEscape::CloseMenu => Some(h.open_gen),
                         }
                     });
-                    if close_menu {
-                        window::request_close(hwnd);
+                    if let Some(open_gen) = close_gen {
+                        window::request_close(hwnd, open_gen);
                     }
                     Some(LRESULT(0))
                 }
                 VK_RETURN => {
                     let power_dispatch = HOST.with_borrow_mut(|h| {
-                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || !h.power.is_open() {
+                        if h.phase != WindowPhase::Open
+                            || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                            || !h.power.is_open()
+                        {
                             return None;
                         }
                         let d = h.power.activate_selected();
@@ -490,7 +641,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                     }
                     let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
                     let plan = HOST.with_borrow_mut(|h| {
-                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                        if h.phase != WindowPhase::Open
+                            || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                        {
                             return None;
                         }
                         h.search.plan_launch(h.search.selected(), ctrl, true)
@@ -500,7 +653,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 }
                 VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
                     HOST.with_borrow_mut(|h| {
-                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                        if h.phase != WindowPhase::Open
+                            || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                        {
                             return;
                         }
                         if h.power.is_open() {
@@ -518,7 +673,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         }
         WM_CHAR => {
             let ch = HOST.with_borrow_mut(|h| {
-                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                if h.phase != WindowPhase::Open
+                    || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
                     return None;
                 }
                 search::join_utf16(&mut h.half_char, wp.0 as u16)
@@ -528,7 +685,10 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 let text = crate::clipboard::watch::read_text(hwnd);
                 if let Some(t) = text {
                     HOST.with_borrow_mut(|h| {
-                        if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_paste(&t) {
+                        if h.phase == WindowPhase::Open
+                            && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                            && h.search.on_paste(&t)
+                        {
                             h.power.close();
                             h.home.close_context_menu();
                             redraw_host(h);
@@ -537,7 +697,10 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 }
             } else {
                 HOST.with_borrow_mut(|h| {
-                    if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_char(c) {
+                    if h.phase == WindowPhase::Open
+                        && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                        && h.search.on_char(c)
+                    {
                         h.power.close();
                         h.home.close_context_menu();
                         redraw_host(h);
@@ -554,6 +717,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 HOST.with_borrow_mut(|h| h.tracking_leave = true);
             }
             HOST.with_borrow_mut(|h| {
+                h.cursor_dip = Some((dx, dy));
                 if h.power.is_open() {
                     if h.power.on_hover(dx, dy) {
                         redraw_host(h);
@@ -561,30 +725,22 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 } else if !h.search.is_searching() && h.home.on_hover(dx, dy) {
                     redraw_host(h);
                 }
-                let hover = h
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|hit| hit.rect.contains(dx, dy))
-                    .filter(|hit| hit.hoverable)
-                    .map(|hit| hit.rect);
-                let theme = h.theme.clone();
-                if let Some(w) = h.active.as_mut().filter(|w| w.hwnd.0 as isize == key) {
-                    w.show_hover(hover, &theme);
-                }
+                sync_hover(h);
             });
             Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
             HOST.with_borrow_mut(|h| {
                 h.tracking_leave = false;
+                h.cursor_dip = None;
                 let power_changed = h.power.on_mouse_leave();
                 let home_changed = h.home.on_mouse_leave();
                 if power_changed || home_changed {
                     redraw_host(h);
                 }
+                h.last_hover = None;
                 let theme = h.theme.clone();
-                if let Some(w) = h.active.as_mut().filter(|w| w.hwnd.0 as isize == key) {
+                if let Some(w) = h.window.as_mut().filter(|w| w.hwnd.0 as isize == key) {
                     w.show_hover(None, &theme);
                 }
             });
@@ -592,7 +748,8 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         }
         WM_LBUTTONDOWN => {
             let (dx, dy) = active_dip(hwnd, lp)?;
-            let hit = HOST.with_borrow(|h| {
+            let hit = HOST.with_borrow_mut(|h| {
+                h.cursor_dip = Some((dx, dy));
                 h.hits.iter().rev().find(|hit| hit.rect.contains(dx, dy)).map(|hit| hit.kind)
             });
             let Some(kind) = hit else { return Some(LRESULT(0)) };
@@ -718,9 +875,12 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_RBUTTONDOWN => {
             let (dx, dy) = active_dip(hwnd, lp)?;
             HOST.with_borrow_mut(|h| {
-                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                if h.phase != WindowPhase::Open
+                    || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
                     return;
                 }
+                h.cursor_dip = Some((dx, dy));
                 if h.power.is_open() {
                     h.power.close();
                     redraw_host(h);
@@ -740,7 +900,10 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
             HOST.with_borrow_mut(|h| {
-                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || h.power.is_open() {
+                if h.phase != WindowPhase::Open
+                    || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                    || h.power.is_open()
+                {
                     return;
                 }
                 let changed = if h.search.is_searching() {
@@ -770,13 +933,57 @@ mod tests {
 
     #[test]
     fn decide_toggle_handles_open_disabled_debounce_and_fullscreen() {
-        assert_eq!(decide_toggle(true, true, None, 1_000, false), ToggleOutcome::Close);
-        assert_eq!(decide_toggle(true, false, None, 1_000, true), ToggleOutcome::Close);
-        assert_eq!(decide_toggle(false, false, None, 1_000, false), ToggleOutcome::Ignore);
-        assert_eq!(decide_toggle(false, true, None, 1_000, true), ToggleOutcome::Ignore);
-        assert_eq!(decide_toggle(false, true, Some(900), 1_100, false), ToggleOutcome::Ignore);
-        assert_eq!(decide_toggle(false, true, Some(900), 1_200, false), ToggleOutcome::Open);
-        assert_eq!(decide_toggle(false, true, None, 1_000, false), ToggleOutcome::Open);
+        assert_eq!(decide_toggle(true, true, None, 1_000, false, true), ToggleOutcome::Close);
+        assert_eq!(decide_toggle(true, false, None, 1_000, true, false), ToggleOutcome::Close);
+        assert_eq!(decide_toggle(false, false, None, 1_000, false, true), ToggleOutcome::Ignore);
+        assert_eq!(decide_toggle(false, true, None, 1_000, true, false), ToggleOutcome::Ignore);
+        // Dock click is debounced for REOPEN_MS (300 ms).
+        assert_eq!(decide_toggle(false, true, Some(900), 1_100, false, true), ToggleOutcome::Ignore);
+        assert_eq!(decide_toggle(false, true, Some(900), 1_199, false, true), ToggleOutcome::Ignore);
+        assert_eq!(decide_toggle(false, true, Some(900), 1_200, false, true), ToggleOutcome::Open);
+        // Keyboard Win-key toggle is never debounced.
+        assert_eq!(decide_toggle(false, true, Some(900), 900, false, false), ToggleOutcome::Open);
+        assert_eq!(decide_toggle(false, true, Some(900), 950, false, false), ToggleOutcome::Open);
+        assert_eq!(decide_toggle(false, true, None, 1_000, false, true), ToggleOutcome::Open);
+    }
+
+    #[test]
+    fn resolve_hover_uses_per_hit_radius_and_clears_ghost_after_view_switch() {
+        let all_apps_btn = RectF { x: 502.0, y: 84.0, w: 90.0, h: 28.0 };
+        let back_btn = RectF { x: 516.0, y: 84.0, w: 76.0, h: 28.0 };
+        let pin_tile = RectF { x: 28.0, y: 122.0, w: 94.0, h: 84.0 };
+
+        let home_hits = vec![
+            MenuHit {
+                rect: all_apps_btn,
+                kind: MenuHitKind::Home(view::HomeHitKind::ShowAllApps),
+                hoverable: true,
+                radius: hover_radius(MenuHitKind::Home(view::HomeHitKind::ShowAllApps)),
+            },
+            MenuHit {
+                rect: pin_tile,
+                kind: MenuHitKind::Home(view::HomeHitKind::LaunchPinned(0)),
+                hoverable: true,
+                radius: hover_radius(MenuHitKind::Home(view::HomeHitKind::LaunchPinned(0))),
+            },
+        ];
+        // Hover over Pinned tile uses 11.0 radius.
+        assert_eq!(resolve_hover(&home_hits, Some((50.0, 150.0))), Some((pin_tile, 11.0)));
+        // Hover over left edge of wider "All apps ›" button uses 8.0 radius.
+        let left_overhang = Some((506.0, 98.0));
+        assert_eq!(resolve_hover(&home_hits, left_overhang), Some((all_apps_btn, 8.0)));
+
+        // After switching to All Apps view, narrower "‹ Back" button replaces "All apps ›".
+        let all_apps_hits = vec![MenuHit {
+            rect: back_btn,
+            kind: MenuHitKind::Home(view::HomeHitKind::ShowPinned),
+            hoverable: true,
+            radius: hover_radius(MenuHitKind::Home(view::HomeHitKind::ShowPinned)),
+        }];
+        // Cursor left in the overhang clears hover immediately instead of ghosting.
+        assert_eq!(resolve_hover(&all_apps_hits, left_overhang), None);
+        // Cursor inside "‹ Back" updates hover immediately to the narrower rect.
+        assert_eq!(resolve_hover(&all_apps_hits, Some((550.0, 98.0))), Some((back_btn, 8.0)));
     }
 
     #[test]

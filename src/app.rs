@@ -737,6 +737,7 @@ impl App {
             pace: cfg.taskbar.speed.pace(),
             tx: &self.tx,
             new_window: &cfg.search.new_window,
+            from_dock: req.from_dock,
         };
         crate::startmenu::toggle(&params);
     }
@@ -2364,6 +2365,7 @@ impl App {
                 // Every failed drawing says so; the first one is enough.
                 if !std::mem::replace(&mut self.gpu_lost, true) {
                     log::debug("the graphics device is gone");
+                    crate::startmenu::shutdown();
                     unsafe {
                         SetTimer(Some(self.hwnd()), TIMER_GPU, GPU_CHECK_MS, None);
                     }

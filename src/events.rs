@@ -57,6 +57,9 @@ pub struct StartMenuRequest {
     pub side: Option<crate::taskbar::geometry::Side>,
     /// When true, only close an open Start Menu without opening it.
     pub close_only: bool,
+    /// When true, the request originated from clicking the Glass Dock Start button
+    /// (subject to the 300 ms reopen debounce). Keyboard `Win` toggles pass `false`.
+    pub from_dock: bool,
 }
 
 #[derive(Debug)]

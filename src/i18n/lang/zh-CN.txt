@@ -798,3 +798,5 @@ Show recent items	显示最近项目
 Show recently opened apps and files below pinned apps	在固定的应用下方显示最近打开的应用和文件
 Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	单按 Windows 键打开 PixelPerch 开始菜单；Win+E、Win+D 等快捷键仍可正常使用
 Start Menu alignment	开始菜单对齐方式
+Start Menu	开始菜单
+Floating glass Start Menu, pinned apps and search	悬浮玻璃开始菜单、已固定应用与搜索
