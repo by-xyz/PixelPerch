@@ -1,0 +1,285 @@
+//! Pure geometry and layout helpers for the floating glass Start Menu.
+
+use crate::config::StartMenuAlign;
+use crate::layout::{RectF, RectI};
+use crate::taskbar::geometry::Side;
+use crate::ui::painter::mirror_x;
+
+/// Panel dimensions in DIPs (`docs/design/STARTMENU_SPEC.md`).
+pub const PANEL_W: f32 = 620.0;
+pub const PANEL_H: f32 = 672.0;
+pub const PANEL_RADIUS: f32 = 20.0;
+pub const DOCK_GAP: f32 = 14.0;
+pub const FOOTER_H: f32 = 56.0;
+pub const RIM_WIDTH: f32 = 1.0;
+pub const RIM_ALPHA: u8 = 0x24;
+pub const FOOTER_BORDER_ALPHA: u8 = 0x16;
+/// Clicking the Start button this soon after closing means "close", not "reopen" (ms).
+pub const REOPEN_MS: u64 = 300;
+
+/// Computed screen placement and spring origin for the Start Menu window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// Physical pixel rectangle clamped inside the monitor's work area.
+    pub rect: RectI,
+    /// Resulting logical size in DIPs.
+    pub size_dip: (f32, f32),
+    /// Spring/fade origin in window-local physical pixels.
+    pub origin_px: (f32, f32),
+}
+
+/// Panel size in physical pixels at `scale`, clamped to fit inside `work_area`.
+pub fn panel_size_px(work_area: RectI, scale: f32) -> (i32, i32) {
+    let s = scale.max(0.5);
+    let w = ((PANEL_W * s).round() as i32).min(work_area.width().max(1)).max(1);
+    let h = ((PANEL_H * s).round() as i32).min(work_area.height().max(1)).max(1);
+    (w, h)
+}
+
+/// Where the menu springs from and shrinks back to (window-local px).
+/// Uses the anchor button's center when provided, otherwise the midpoint of
+/// the edge facing the dock.
+pub fn pop_origin(menu: RectI, anchor: Option<RectI>, side: Side) -> (f32, f32) {
+    let w = menu.width() as f32;
+    let h = menu.height() as f32;
+    if let Some(a) = anchor {
+        let cx = (a.left + a.right) as f32 / 2.0 - menu.left as f32;
+        let cy = (a.top + a.bottom) as f32 / 2.0 - menu.top as f32;
+        return (cx.clamp(0.0, w), cy.clamp(0.0, h));
+    }
+    match side {
+        Side::Bottom => (w / 2.0, h),
+        Side::Top => (w / 2.0, 0.0),
+        Side::Left => (0.0, h / 2.0),
+        Side::Right => (w, h / 2.0),
+    }
+}
+
+/// Places the Start Menu relative to `dock` and `side` inside `work_area`,
+/// honoring `align` (`center` vs `start`), DPI `scale`, and clamping.
+pub fn menu_placement(
+    work_area: RectI,
+    dock: Option<RectI>,
+    anchor: Option<RectI>,
+    side: Side,
+    align: StartMenuAlign,
+    scale: f32,
+) -> Placement {
+    let s = scale.max(0.5);
+    let gap = (DOCK_GAP * s).round() as i32;
+    let (w, h) = panel_size_px(work_area, s);
+    let size_dip = (w as f32 / s, h as f32 / s);
+
+    let (raw_x, raw_y) = match side {
+        Side::Bottom | Side::Top => {
+            let x = match align {
+                StartMenuAlign::Center => work_area.left + (work_area.width() - w) / 2,
+                StartMenuAlign::Start => match dock {
+                    Some(d) => d.left.max(work_area.left + gap),
+                    None => work_area.left + gap,
+                },
+            };
+            let y = match side {
+                Side::Bottom => match dock {
+                    Some(d) => d.top - gap - h,
+                    None => work_area.bottom - gap - h,
+                },
+                Side::Top => match dock {
+                    Some(d) => d.bottom + gap,
+                    None => work_area.top + gap,
+                },
+                _ => unreachable!(),
+            };
+            (x, y)
+        }
+        Side::Left | Side::Right => {
+            let x = match side {
+                Side::Left => match dock {
+                    Some(d) => d.right + gap,
+                    None => work_area.left + gap,
+                },
+                Side::Right => match dock {
+                    Some(d) => d.left - gap - w,
+                    None => work_area.right - gap - w,
+                },
+                _ => unreachable!(),
+            };
+            let y = match align {
+                StartMenuAlign::Center => work_area.top + (work_area.height() - h) / 2,
+                StartMenuAlign::Start => match dock {
+                    Some(d) => d.top.max(work_area.top + gap),
+                    None => work_area.top + gap,
+                },
+            };
+            (x, y)
+        }
+    };
+
+    let left = raw_x.min(work_area.right - w).max(work_area.left);
+    let top = raw_y.min(work_area.bottom - h).max(work_area.top);
+    let rect = RectI { left, top, right: left + w, bottom: top + h };
+    let origin_px = pop_origin(rect, anchor, side);
+    Placement { rect, size_dip, origin_px }
+}
+
+/// Whether opening the Start Menu is allowed given when it last closed.
+pub fn should_reopen(last_close_ms: Option<u64>, now_ms: u64) -> bool {
+    !matches!(last_close_ms, Some(t) if now_ms.saturating_sub(t) < REOPEN_MS)
+}
+
+/// Converts a client point (physical px) into logical DIP coordinates,
+/// mirroring horizontally for right-to-left languages.
+pub fn client_to_dip(x: i32, y: i32, scale: f32, width_dip: f32, rtl: bool) -> (f32, f32) {
+    let s = scale.max(0.5);
+    let dx = x as f32 / s;
+    (if rtl { width_dip - dx } else { dx }, y as f32 / s)
+}
+
+/// Maps a logical DIP rectangle to its drawn position when RTL-mirrored.
+pub fn visual_rect(r: RectF, width_dip: f32, rtl: bool) -> RectF {
+    if rtl { mirror_x(r, width_dip) } else { r }
+}
+
+/// Bottom footer rectangle in DIPs.
+pub fn footer_rect(size_dip: (f32, f32)) -> RectF {
+    let h = FOOTER_H.min(size_dip.1);
+    RectF { x: 0.0, y: (size_dip.1 - h).max(0.0), w: size_dip.0, h }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_HD: RectI = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    #[test]
+    fn bottom_dock_center_and_start_alignment() {
+        let dock = RectI { left: 660, top: 1020, right: 1260, bottom: 1072 };
+        let center = menu_placement(FULL_HD, Some(dock), None, Side::Bottom, StartMenuAlign::Center, 1.0);
+        assert_eq!(center.rect, RectI { left: 650, top: 334, right: 1270, bottom: 1006 });
+        assert_eq!(center.size_dip, (PANEL_W, PANEL_H));
+        assert_eq!(center.origin_px, (310.0, 672.0));
+
+        let start = menu_placement(FULL_HD, Some(dock), None, Side::Bottom, StartMenuAlign::Start, 1.0);
+        assert_eq!(start.rect, RectI { left: 660, top: 334, right: 1280, bottom: 1006 });
+
+        let full_width_dock = RectI { left: 0, top: 1032, right: 1920, bottom: 1080 };
+        let start_full = menu_placement(FULL_HD, Some(full_width_dock), None, Side::Bottom, StartMenuAlign::Start, 1.0);
+        assert_eq!(start_full.rect.left, 14);
+        assert_eq!(start_full.rect.bottom, 1018);
+
+        let no_dock = menu_placement(FULL_HD, None, None, Side::Bottom, StartMenuAlign::Start, 1.0);
+        assert_eq!(no_dock.rect, RectI { left: 14, top: 394, right: 634, bottom: 1066 });
+    }
+
+    #[test]
+    fn top_left_and_right_docks_place_menu_on_inner_side() {
+        let top_dock = RectI { left: 500, top: 8, right: 1420, bottom: 56 };
+        let top = menu_placement(FULL_HD, Some(top_dock), None, Side::Top, StartMenuAlign::Center, 1.0);
+        assert_eq!(top.rect.top, 70);
+        assert_eq!(top.rect.left, 650);
+        assert_eq!(top.origin_px, (310.0, 0.0));
+
+        let top_start = menu_placement(FULL_HD, Some(top_dock), None, Side::Top, StartMenuAlign::Start, 1.0);
+        assert_eq!(top_start.rect.left, 500);
+        assert_eq!(top_start.rect.top, 70);
+
+        let left_dock = RectI { left: 8, top: 200, right: 56, bottom: 880 };
+        let left_center = menu_placement(FULL_HD, Some(left_dock), None, Side::Left, StartMenuAlign::Center, 1.0);
+        assert_eq!(left_center.rect.left, 70);
+        assert_eq!(left_center.rect.top, 204);
+        assert_eq!(left_center.origin_px, (0.0, 336.0));
+
+        let left_start = menu_placement(FULL_HD, Some(left_dock), None, Side::Left, StartMenuAlign::Start, 1.0);
+        assert_eq!(left_start.rect.left, 70);
+        assert_eq!(left_start.rect.top, 200);
+
+        let right_dock = RectI { left: 1864, top: 200, right: 1912, bottom: 880 };
+        let right_center = menu_placement(FULL_HD, Some(right_dock), None, Side::Right, StartMenuAlign::Center, 1.0);
+        assert_eq!(right_center.rect.right, 1850);
+        assert_eq!(right_center.rect.top, 204);
+        assert_eq!(right_center.origin_px, (620.0, 336.0));
+
+        let right_start = menu_placement(FULL_HD, Some(right_dock), None, Side::Right, StartMenuAlign::Start, 1.0);
+        assert_eq!(right_start.rect.right, 1850);
+        assert_eq!(right_start.rect.top, 200);
+    }
+
+    #[test]
+    fn multi_monitor_offsets_and_negative_coordinates_work() {
+        let right_mon = RectI { left: 1920, top: 0, right: 4480, bottom: 1440 };
+        let p_right = menu_placement(right_mon, None, None, Side::Bottom, StartMenuAlign::Center, 1.0);
+        assert_eq!(p_right.rect.left, 1920 + (2560 - 620) / 2);
+        assert_eq!(p_right.rect.bottom, 1440 - 14);
+
+        let neg_mon = RectI { left: -1920, top: -200, right: 0, bottom: 880 };
+        let neg_dock = RectI { left: -1880, top: 820, right: -40, bottom: 872 };
+        let p_neg = menu_placement(neg_mon, Some(neg_dock), None, Side::Bottom, StartMenuAlign::Start, 1.0);
+        assert_eq!(p_neg.rect.left, -1880);
+        assert_eq!(p_neg.rect.bottom, 806);
+        assert!(p_neg.rect.top >= neg_mon.top);
+    }
+
+    #[test]
+    fn dpi_scaling_and_small_work_area_clamping() {
+        for (scale, exp_w, exp_h) in [(1.0, 620, 672), (1.25, 775, 840), (1.5, 930, 1008), (2.0, 1240, 1344)] {
+            let big = RectI { left: 0, top: 0, right: 3840, bottom: 2160 };
+            assert_eq!(panel_size_px(big, scale), (exp_w, exp_h));
+        }
+
+        // Small monitor at 1.5x scale clamps panel size to work area bounds.
+        let small = RectI { left: 0, top: 0, right: 1280, bottom: 720 };
+        let p = menu_placement(small, None, None, Side::Bottom, StartMenuAlign::Center, 1.5);
+        assert_eq!(p.rect.width(), 930);
+        assert_eq!(p.rect.height(), 720);
+        assert_eq!(p.rect.top, 0);
+        assert_eq!(p.rect.bottom, 720);
+        assert!((p.size_dip.0 - 620.0).abs() < 0.01);
+        assert!((p.size_dip.1 - 480.0).abs() < 0.01);
+
+        // Dock far outside bottom/right still clamps inside work area.
+        let far_dock = RectI { left: 1800, top: 10, right: 1920, bottom: 60 };
+        let clamped = menu_placement(FULL_HD, Some(far_dock), None, Side::Bottom, StartMenuAlign::Start, 1.0);
+        assert_eq!(clamped.rect.left, FULL_HD.right - 620);
+        assert_eq!(clamped.rect.top, FULL_HD.top);
+    }
+
+    #[test]
+    fn pop_origin_uses_clamped_anchor_center_or_edge_midpoint() {
+        let menu = RectI { left: 650, top: 334, right: 1270, bottom: 1006 };
+        let anchor = RectI { left: 680, top: 1020, right: 720, bottom: 1060 };
+        assert_eq!(pop_origin(menu, Some(anchor), Side::Bottom), (50.0, 672.0));
+
+        let far_anchor = RectI { left: 0, top: 0, right: 20, bottom: 20 };
+        assert_eq!(pop_origin(menu, Some(far_anchor), Side::Bottom), (0.0, 0.0));
+
+        assert_eq!(pop_origin(menu, None, Side::Bottom), (310.0, 672.0));
+        assert_eq!(pop_origin(menu, None, Side::Top), (310.0, 0.0));
+        assert_eq!(pop_origin(menu, None, Side::Left), (0.0, 336.0));
+        assert_eq!(pop_origin(menu, None, Side::Right), (620.0, 336.0));
+    }
+
+    #[test]
+    fn reopen_debounce_waits_300ms() {
+        assert!(should_reopen(None, 0));
+        assert!(!should_reopen(Some(1_000), 1_000));
+        assert!(!should_reopen(Some(1_000), 1_299));
+        assert!(should_reopen(Some(1_000), 1_300));
+        assert!(should_reopen(Some(1_000), 1_500));
+        assert!(!should_reopen(Some(1_000), 900));
+    }
+
+    #[test]
+    fn rtl_coordinate_mapping_and_footer_rect() {
+        assert_eq!(client_to_dip(155, 100, 1.0, 620.0, false), (155.0, 100.0));
+        assert_eq!(client_to_dip(155, 100, 1.0, 620.0, true), (465.0, 100.0));
+        assert_eq!(client_to_dip(155, 100, 1.25, 620.0, true), (496.0, 80.0));
+
+        let r = RectF { x: 20.0, y: 10.0, w: 100.0, h: 40.0 };
+        assert_eq!(visual_rect(r, 620.0, false), r);
+        assert_eq!(visual_rect(r, 620.0, true), RectF { x: 500.0, y: 10.0, w: 100.0, h: 40.0 });
+
+        assert_eq!(footer_rect((620.0, 672.0)), RectF { x: 0.0, y: 616.0, w: 620.0, h: 56.0 });
+        assert_eq!(footer_rect((620.0, 40.0)), RectF { x: 0.0, y: 0.0, w: 620.0, h: 40.0 });
+    }
+}
