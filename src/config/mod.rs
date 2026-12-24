@@ -913,6 +913,42 @@ impl Default for ScreenshotsCfg {
     }
 }
 
+/// Horizontal alignment of the floating Start Menu relative to the dock/screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartMenuAlign {
+    #[default]
+    Center,
+    Start,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartMenuCfg {
+    /// Enable PixelPerch's floating glass Start Menu.
+    pub enabled: bool,
+    /// Intercept single-tap Windows key (wired in Phase 6).
+    pub intercept_win_key: bool,
+    /// Horizontal alignment relative to the dock/screen.
+    pub align: StartMenuAlign,
+    /// Show the Recent section below pinned apps.
+    pub show_recent: bool,
+    /// Default/configured pinned apps: paths or `shell:AppsFolder\<id>`.
+    pub pinned: Vec<String>,
+}
+
+impl Default for StartMenuCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            intercept_win_key: false,
+            align: StartMenuAlign::Center,
+            show_recent: true,
+            pinned: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -931,6 +967,7 @@ pub struct Config {
     pub notifications: NotificationsCfg,
     pub taskmgr: TaskMgrCfg,
     pub taskbar: TaskbarCfg,
+    pub startmenu: StartMenuCfg,
     pub widgets: WidgetsCfg,
     pub wallpapers: WallpapersCfg,
     pub search: SearchCfg,
@@ -955,6 +992,7 @@ impl Default for Config {
             notifications: NotificationsCfg::default(),
             taskmgr: TaskMgrCfg::default(),
             taskbar: TaskbarCfg::default(),
+            startmenu: StartMenuCfg::default(),
             widgets: WidgetsCfg::default(),
             wallpapers: WallpapersCfg::default(),
             search: SearchCfg::default(),
@@ -1396,5 +1434,37 @@ dodge = \"off\"").unwrap().island.dodge, Dodge::Off);
     fn closed_lyrics_defaults_off_and_parses() {
         assert!(!parse("").unwrap().music.closed_lyrics);
         assert!(parse("[music]\nclosed_lyrics = true\n").unwrap().music.closed_lyrics);
+    }
+
+    #[test]
+    fn startmenu_defaults_are_safe() {
+        let s = parse("").unwrap().startmenu;
+        assert!(s.enabled);
+        assert!(!s.intercept_win_key);
+        assert_eq!(s.align, StartMenuAlign::Center);
+        assert!(s.show_recent);
+        assert!(s.pinned.is_empty());
+    }
+
+    #[test]
+    fn startmenu_section_parses_all_fields() {
+        let s = parse(
+            "[startmenu]\nenabled = false\nintercept_win_key = true\nalign = \"start\"\nshow_recent = false\npinned = [\"shell:AppsFolder\\\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App\"]\n",
+        )
+        .unwrap()
+        .startmenu;
+        assert!(!s.enabled);
+        assert!(s.intercept_win_key);
+        assert_eq!(s.align, StartMenuAlign::Start);
+        assert!(!s.show_recent);
+        assert_eq!(s.pinned, vec!["shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"]);
+    }
+
+    #[test]
+    fn startmenu_rejects_invalid_align_and_unknown_keys() {
+        for value in ["right", "Center", ""] {
+            assert!(parse(&format!("[startmenu]\nalign = \"{value}\"\n")).is_err());
+        }
+        assert!(parse("[startmenu]\nunknown_key = true\n").is_err());
     }
 }
