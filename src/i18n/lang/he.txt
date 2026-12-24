@@ -790,3 +790,12 @@ Shut down	כיבוי
 Confirm restart	אשר הפעלה מחדש
 Confirm shut down	אשר כיבוי
 User	משתמש
+Center	מרכז
+Centered on screen, or aligned with the start of the dock	ממורכז במסך, או מיושר לתחילת ה-Dock
+Floating glass Start Menu from the dock's Start button	תפריט התחל צף מזכוכית מכפתור ההתחלה ב-Dock
+Open Start Menu with Windows key	פתח את תפריט התחל עם מקש Windows
+PixelPerch Start Menu	תפריט התחל של PixelPerch
+Show recent items	הצג פריטים אחרונים
+Show recently opened apps and files below pinned apps	הצג אפליקציות וקבצים שנפתחו לאחרונה מתחת לאפליקציות המוצמדות
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	לחיצה בודדת על מקש Windows פותחת את תפריט התחל של PixelPerch; Win+E, Win+D וקיצורים אחרים ממשיכים לעבוד
+Start Menu alignment	יישור תפריט התחל

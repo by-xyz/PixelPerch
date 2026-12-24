@@ -789,3 +789,12 @@ Shut down	Bilgisayarı kapat
 Confirm restart	Yeniden başlatmayı onayla
 Confirm shut down	Kapatmayı onayla
 User	Kullanıcı
+Center	Orta
+Centered on screen, or aligned with the start of the dock	Ekranda ortalanmış veya dock başlangıcına hizalı
+Floating glass Start Menu from the dock's Start button	Dock Başlat düğmesinden yüzen cam Başlat Menüsü
+Open Start Menu with Windows key	Windows tuşuyla Başlat Menüsünü aç
+PixelPerch Start Menu	PixelPerch Başlat Menüsü
+Show recent items	Son öğeleri göster
+Show recently opened apps and files below pinned apps	Sabitlenen uygulamaların altında son açılan uygulama ve dosyaları göster
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows tuşuna tek dokunuş PixelPerch Başlat Menüsünü açar; Win+E, Win+D ve diğer kısayollar çalışmaya devam eder
+Start Menu alignment	Başlat Menüsü hizalaması

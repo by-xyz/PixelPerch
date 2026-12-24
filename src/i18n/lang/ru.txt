@@ -789,3 +789,12 @@ Shut down	Завершение работы
 Confirm restart	Подтвердить перезагрузку
 Confirm shut down	Подтвердить выключение
 User	Пользователь
+Center	По центру
+Centered on screen, or aligned with the start of the dock	По центру экрана или по началу дока
+Floating glass Start Menu from the dock's Start button	Плавающее стеклянное меню «Пуск» по кнопке «Пуск» на доке
+Open Start Menu with Windows key	Открывать меню «Пуск» клавишей Windows
+PixelPerch Start Menu	Меню «Пуск» PixelPerch
+Show recent items	Показывать недавние элементы
+Show recently opened apps and files below pinned apps	Показывать недавно открытые приложения и файлы под закреплёнными
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Одиночное нажатие Windows открывает меню «Пуск» PixelPerch; Win+E, Win+D и другие сочетания продолжают работать
+Start Menu alignment	Выравнивание меню «Пуск»

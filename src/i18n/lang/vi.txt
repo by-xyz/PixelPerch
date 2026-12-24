@@ -789,3 +789,12 @@ Shut down	Tắt máy
 Confirm restart	Xác nhận khởi động lại
 Confirm shut down	Xác nhận tắt máy
 User	Người dùng
+Center	Giữa
+Centered on screen, or aligned with the start of the dock	Căn giữa màn hình hoặc căn theo đầu thanh dock
+Floating glass Start Menu from the dock's Start button	Menu Start kính nổi từ nút Start trên dock
+Open Start Menu with Windows key	Mở Menu Start bằng phím Windows
+PixelPerch Start Menu	Menu Start PixelPerch
+Show recent items	Hiện mục gần đây
+Show recently opened apps and files below pinned apps	Hiện ứng dụng và tệp mở gần đây bên dưới ứng dụng đã ghim
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Nhấn một lần phím Windows để mở Menu Start PixelPerch; Win+E, Win+D và các phím tắt khác vẫn hoạt động
+Start Menu alignment	Căn chỉnh Menu Start

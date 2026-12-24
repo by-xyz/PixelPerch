@@ -253,12 +253,47 @@ fn is_explorer_news(msg: u32, wp: WPARAM) -> bool {
         || (msg == WM_APP_APPBAR && wp.0 as u32 == ABN_POSCHANGED)
 }
 
+/// What a left-click on the Start button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartClick {
+    OpenPixelPerch,
+    ClosePixelPerch,
+    OpenWindows,
+    CloseWindows,
+}
+
+fn start_click_action(startmenu_enabled: bool, was_open: bool) -> StartClick {
+    match (startmenu_enabled, was_open) {
+        (true, false) => StartClick::OpenPixelPerch,
+        (true, true) => StartClick::ClosePixelPerch,
+        (false, false) => StartClick::OpenWindows,
+        (false, true) => StartClick::CloseWindows,
+    }
+}
+
+/// Returns `(dock_rect, start_button_rect, side)` for the dock on `monitor_rect`,
+/// or `None` if no dock is active there or the taskbar host is currently busy.
+pub fn start_anchor(monitor_rect: RectI) -> Option<(RectI, Option<RectI>, Side)> {
+    if BUSY.get() {
+        return None;
+    }
+    HOST.with_borrow(|slot| {
+        let host = slot.as_ref()?;
+        let bar = host.bars.iter().find(|b| b.monitor.rect == monitor_rect)?;
+        let dock = bar.dock().unwrap_or(bar.rect);
+        let anchor = bar.part_on_screen(BarHit::Start);
+        Some((dock, anchor, bar.side))
+    })
+}
+
 struct Host {
     mode: Mode,
     side: Side,
     /// Where Windows' bar was before it was hidden: later it can't be asked.
     windows_side: Option<Side>,
     cfg: TaskbarCfg,
+    /// Whether PixelPerch's floating glass Start Menu replaces Windows' Start on click.
+    startmenu_enabled: bool,
     theme: Theme,
     dev: RenderDevice,
     tx: EventSender,
@@ -428,6 +463,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
 /// Applies a changed config to a running host whose bars are in place.
 fn sync_in_place(h: &mut Host, cfg: &Config, pins_changed: bool) {
     h.cfg = cfg.taskbar.clone();
+    h.startmenu_enabled = cfg.startmenu.enabled;
     PACE.with(|p| p.set(h.cfg.speed.pace()));
     for b in &mut h.bars {
         b.visual.set_pace(h.cfg.speed.pace());
@@ -563,6 +599,7 @@ impl Host {
             side: geometry::resolve_side(cfg.taskbar.edge, windows_side),
             windows_side,
             cfg: cfg.taskbar.clone(),
+            startmenu_enabled: cfg.startmenu.enabled,
             theme: cfg.active_theme().clone(),
             dev: dev.clone(),
             tx: tx.clone(),
@@ -1407,7 +1444,12 @@ impl Host {
                 let (x, y) = point(lp);
                 let hit = self.bars[i].hit(x, y);
                 self.quick_was_open = matches!(hit, Some(BarHit::Battery | BarHit::Quick | BarHit::Sound)) && quick::is_open();
-                self.start_was_open = hit == Some(BarHit::Start) && winwatch::start_is_open();
+                self.start_was_open = hit == Some(BarHit::Start)
+                    && if self.startmenu_enabled {
+                        crate::startmenu::is_open()
+                    } else {
+                        winwatch::start_is_open()
+                    };
                 self.search_was_open = hit == Some(BarHit::Search) && winwatch::search_is_open();
                 self.on_press(i, x, y);
             }
@@ -1445,7 +1487,29 @@ impl Host {
                     Some(BarHit::More) => self.more_menu(i),
                     Some(BarHit::Lang) => self.lang_menu(i),
                     Some(BarHit::Net) => self.toggle_speed(i),
-                    Some(BarHit::Start) if self.start_was_open => winwatch::close_start(),
+                    Some(BarHit::Start) => match start_click_action(self.startmenu_enabled, self.start_was_open) {
+                        StartClick::OpenPixelPerch => {
+                            let bar = &self.bars[i];
+                            self.tx.send(AppEvent::ToggleStartMenu(crate::events::StartMenuRequest {
+                                monitor: Some(bar.monitor.clone()),
+                                dock: Some(bar.dock().unwrap_or(bar.rect)),
+                                anchor: bar.part_on_screen(BarHit::Start),
+                                side: Some(bar.side),
+                                close_only: false,
+                            }));
+                        }
+                        StartClick::ClosePixelPerch => {
+                            self.tx.send(AppEvent::ToggleStartMenu(crate::events::StartMenuRequest {
+                                monitor: None,
+                                dock: None,
+                                anchor: None,
+                                side: None,
+                                close_only: true,
+                            }));
+                        }
+                        StartClick::OpenWindows => winwatch::open_start(),
+                        StartClick::CloseWindows => winwatch::close_start(),
+                    },
                     Some(BarHit::Search) if self.search_was_open => winwatch::close_search(),
                     Some(h) => click(h, &self.tx, self.cfg.battery, self.quick_was_open),
                     None => {}
@@ -1693,6 +1757,14 @@ mod tests {
         assert_eq!(right_menu(None), RightMenu::Dock, "an empty part keeps the dock's menu");
         assert_eq!(right_menu(Some(BarHit::Clock)), RightMenu::Dock);
         assert_eq!(WIN_X, [VK_LWIN.0, b'X' as u16]);
+    }
+
+    #[test]
+    fn start_click_routes_to_pixelperch_or_windows_by_enabled_flag() {
+        assert_eq!(start_click_action(true, false), StartClick::OpenPixelPerch);
+        assert_eq!(start_click_action(true, true), StartClick::ClosePixelPerch);
+        assert_eq!(start_click_action(false, false), StartClick::OpenWindows);
+        assert_eq!(start_click_action(false, true), StartClick::CloseWindows);
     }
 
     #[test]

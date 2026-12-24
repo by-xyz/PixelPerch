@@ -789,3 +789,12 @@ Shut down	शट डाउन
 Confirm restart	पुनरारंभ की पुष्टि करें
 Confirm shut down	शट डाउन की पुष्टि करें
 User	उपयोगकर्ता
+Center	केंद्र
+Centered on screen, or aligned with the start of the dock	स्क्रीन के बीच में, या डॉक की शुरुआत के साथ संरेखित
+Floating glass Start Menu from the dock's Start button	डॉक के स्टार्ट बटन से फ्लोटिंग ग्लास स्टार्ट मेन्यू
+Open Start Menu with Windows key	Windows कुंजी से स्टार्ट मेन्यू खोलें
+PixelPerch Start Menu	PixelPerch स्टार्ट मेन्यू
+Show recent items	हाल के आइटम दिखाएं
+Show recently opened apps and files below pinned apps	पिन किए गए ऐप्स के नीचे हाल ही में खोले गए ऐप और फ़ाइलें दिखाएं
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows कुंजी एक बार दबाने पर PixelPerch स्टार्ट मेन्यू खुलता है; Win+E, Win+D और अन्य शॉर्टकट काम करते रहते हैं
+Start Menu alignment	स्टार्ट मेन्यू संरेखण

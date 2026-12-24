@@ -789,3 +789,12 @@ Shut down	关机
 Confirm restart	确认重启
 Confirm shut down	确认关机
 User	用户
+Center	居中
+Centered on screen, or aligned with the start of the dock	在屏幕上居中，或与停靠栏起点对齐
+Floating glass Start Menu from the dock's Start button	从停靠栏开始按钮打开浮动玻璃开始菜单
+Open Start Menu with Windows key	使用 Windows 键打开开始菜单
+PixelPerch Start Menu	PixelPerch 开始菜单
+Show recent items	显示最近项目
+Show recently opened apps and files below pinned apps	在固定的应用下方显示最近打开的应用和文件
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	单按 Windows 键打开 PixelPerch 开始菜单；Win+E、Win+D 等快捷键仍可正常使用
+Start Menu alignment	开始菜单对齐方式

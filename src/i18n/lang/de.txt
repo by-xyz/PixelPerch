@@ -789,3 +789,12 @@ Shut down	Herunterfahren
 Confirm restart	Neustart bestätigen
 Confirm shut down	Herunterfahren bestätigen
 User	Benutzer
+Center	Mitte
+Centered on screen, or aligned with the start of the dock	Auf dem Bildschirm zentriert oder am Anfang des Docks ausgerichtet
+Floating glass Start Menu from the dock's Start button	Schwebendes Glas-Startmenü über die Start-Schaltfläche des Docks
+Open Start Menu with Windows key	Startmenü mit Windows-Taste öffnen
+PixelPerch Start Menu	PixelPerch-Startmenü
+Show recent items	Kürzlich verwendete Elemente anzeigen
+Show recently opened apps and files below pinned apps	Kürzlich geöffnete Apps und Dateien unter den angehefteten Apps anzeigen
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Einzelnes Tippen auf die Windows-Taste öffnet das PixelPerch-Startmenü; Win+E, Win+D und andere Kürzel funktionieren weiterhin
+Start Menu alignment	Ausrichtung des Startmenüs
