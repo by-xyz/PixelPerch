@@ -783,3 +783,9 @@ Pin	पिन करें
 Pin to Start	स्टार्ट में पिन करें
 Unpin	अनपिन करें
 Unpin from Start	स्टार्ट से अनपिन करें
+Lock	लॉक करें
+Sleep	स्लीप
+Shut down	शट डाउन
+Confirm restart	पुनरारंभ की पुष्टि करें
+Confirm shut down	शट डाउन की पुष्टि करें
+User	उपयोगकर्ता

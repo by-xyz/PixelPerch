@@ -783,3 +783,9 @@ Pin	釘選
 Pin to Start	釘選到「開始」
 Unpin	取消釘選
 Unpin from Start	從「開始」取消釘選
+Lock	鎖定
+Sleep	睡眠
+Shut down	關機
+Confirm restart	確認重新啟動
+Confirm shut down	確認關機
+User	使用者

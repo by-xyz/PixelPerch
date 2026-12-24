@@ -783,3 +783,9 @@ Pin	Закрепить
 Pin to Start	Закрепить в меню «Пуск»
 Unpin	Открепить
 Unpin from Start	Открепить от меню «Пуск»
+Lock	Блокировка
+Sleep	Сон
+Shut down	Завершение работы
+Confirm restart	Подтвердить перезагрузку
+Confirm shut down	Подтвердить выключение
+User	Пользователь

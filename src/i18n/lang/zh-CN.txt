@@ -783,3 +783,9 @@ Pin	固定
 Pin to Start	固定到“开始”
 Unpin	取消固定
 Unpin from Start	从“开始”取消固定
+Lock	锁定
+Sleep	睡眠
+Shut down	关机
+Confirm restart	确认重启
+Confirm shut down	确认关机
+User	用户

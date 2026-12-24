@@ -146,6 +146,105 @@ pub fn footer_rect(size_dip: (f32, f32)) -> RectF {
     RectF { x: 0.0, y: (size_dip.1 - h).max(0.0), w: size_dip.0, h }
 }
 
+/// Footer bar and Power flyout layout constants (`docs/design/STARTMENU_SPEC.md`).
+pub const FOOTER_AVATAR_SIZE: f32 = 30.0;
+pub const FOOTER_NAME_GAP: f32 = 10.0;
+pub const FOOTER_BTN_SIZE: f32 = 34.0;
+pub const FOOTER_BTN_GAP: f32 = 8.0;
+pub const POWER_FLYOUT_W: f32 = 182.0;
+pub const POWER_FLYOUT_H: f32 = 160.0;
+pub const POWER_FLYOUT_RADIUS: f32 = 13.0;
+pub const POWER_FLYOUT_GAP: f32 = 8.0;
+pub const POWER_FLYOUT_MARGIN: f32 = 8.0;
+pub const POWER_FLYOUT_PAD: f32 = 6.0;
+pub const POWER_FLYOUT_ROW_H: f32 = 34.0;
+pub const POWER_FLYOUT_DIVIDER_H: f32 = 12.0;
+
+/// Computed layout rectangles for the Start Menu footer bar in DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FooterLayout {
+    pub bar: RectF,
+    pub avatar: RectF,
+    pub name: RectF,
+    pub folder_btn: RectF,
+    pub settings_btn: RectF,
+    pub power_btn: RectF,
+}
+
+/// Computes the footer user profile and quick-action button rectangles in DIPs.
+pub fn footer_layout(size_dip: (f32, f32)) -> FooterLayout {
+    let bar = footer_rect(size_dip);
+    let btn_y = bar.y + (bar.h - FOOTER_BTN_SIZE) / 2.0;
+    let power_x = (bar.x + bar.w - CONTENT_PAD_X - FOOTER_BTN_SIZE).max(bar.x);
+    let settings_x = (power_x - FOOTER_BTN_GAP - FOOTER_BTN_SIZE).max(bar.x);
+    let folder_x = (settings_x - FOOTER_BTN_GAP - FOOTER_BTN_SIZE).max(bar.x);
+    let power_btn = RectF { x: power_x, y: btn_y, w: FOOTER_BTN_SIZE, h: FOOTER_BTN_SIZE };
+    let settings_btn = RectF { x: settings_x, y: btn_y, w: FOOTER_BTN_SIZE, h: FOOTER_BTN_SIZE };
+    let folder_btn = RectF { x: folder_x, y: btn_y, w: FOOTER_BTN_SIZE, h: FOOTER_BTN_SIZE };
+
+    let avatar = RectF {
+        x: bar.x + CONTENT_PAD_X,
+        y: bar.y + (bar.h - FOOTER_AVATAR_SIZE) / 2.0,
+        w: FOOTER_AVATAR_SIZE,
+        h: FOOTER_AVATAR_SIZE,
+    };
+    let name_x = avatar.x + avatar.w + FOOTER_NAME_GAP;
+    let name_w = (folder_x - FOOTER_NAME_GAP - name_x).max(0.0);
+    let name = RectF { x: name_x, y: bar.y, w: name_w, h: bar.h };
+
+    FooterLayout { bar, avatar, name, folder_btn, settings_btn, power_btn }
+}
+
+/// Computed layout rectangles for the Power flyout overlay in DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PowerFlyoutLayout {
+    pub rect: RectF,
+    pub rows: [RectF; 4],
+    pub divider_y: f32,
+}
+
+/// Computes the Power flyout container rectangle anchored above `power_btn`,
+/// clamped inside `size_dip`.
+pub fn power_flyout_rect(size_dip: (f32, f32), power_btn: RectF) -> RectF {
+    let w = POWER_FLYOUT_W.min((size_dip.0 - 2.0 * POWER_FLYOUT_MARGIN).max(80.0));
+    let h = POWER_FLYOUT_H.min((size_dip.1 - 2.0 * POWER_FLYOUT_MARGIN).max(80.0));
+    let raw_x = power_btn.x + power_btn.w - w;
+    let raw_y = footer_rect(size_dip).y - POWER_FLYOUT_GAP - h;
+    let max_x = (size_dip.0 - w - POWER_FLYOUT_MARGIN).max(POWER_FLYOUT_MARGIN);
+    let max_y = (size_dip.1 - h - POWER_FLYOUT_MARGIN).max(POWER_FLYOUT_MARGIN);
+    RectF {
+        x: raw_x.clamp(POWER_FLYOUT_MARGIN, max_x),
+        y: raw_y.clamp(POWER_FLYOUT_MARGIN, max_y),
+        w,
+        h,
+    }
+}
+
+/// Computes the Power flyout container, four action rows (`Lock`, `Sleep`,
+/// `Restart`, `Shut down`), and horizontal divider position in DIPs.
+pub fn power_flyout_layout(size_dip: (f32, f32), power_btn: RectF) -> PowerFlyoutLayout {
+    let rect = power_flyout_rect(size_dip, power_btn);
+    let row_x = rect.x + POWER_FLYOUT_PAD;
+    let row_w = (rect.w - 2.0 * POWER_FLYOUT_PAD).max(0.0);
+    let row_h = if rect.h < POWER_FLYOUT_H {
+        ((rect.h - 2.0 * POWER_FLYOUT_PAD - POWER_FLYOUT_DIVIDER_H) / 4.0).max(12.0)
+    } else {
+        POWER_FLYOUT_ROW_H
+    };
+    let y0 = rect.y + POWER_FLYOUT_PAD;
+    let y1 = y0 + row_h;
+    let divider_y = y1 + row_h + (POWER_FLYOUT_DIVIDER_H / 2.0).floor();
+    let y2 = y1 + row_h + POWER_FLYOUT_DIVIDER_H;
+    let y3 = y2 + row_h;
+    let rows = [
+        RectF { x: row_x, y: y0, w: row_w, h: row_h },
+        RectF { x: row_x, y: y1, w: row_w, h: row_h },
+        RectF { x: row_x, y: y2, w: row_w, h: row_h },
+        RectF { x: row_x, y: y3, w: row_w, h: row_h },
+    ];
+    PowerFlyoutLayout { rect, rows, divider_y }
+}
+
 /// Content and search layout constants (`docs/design/STARTMENU_SPEC.md`).
 pub const CONTENT_PAD_X: f32 = 28.0;
 pub const SEARCH_TOP_PAD: f32 = 22.0;
@@ -474,5 +573,51 @@ mod tests {
         let tiny = pinned_home_layout((620.0, 320.0), true);
         assert!(tiny.recent_grid.is_none());
         assert!(tiny.grid.y + tiny.grid.h <= footer_rect((620.0, 320.0)).y);
+    }
+
+    #[test]
+    fn footer_layout_and_power_flyout_match_spec_clamp_and_rtl() {
+        let size = (620.0, 672.0);
+        let fl = footer_layout(size);
+        assert_eq!(fl.bar, RectF { x: 0.0, y: 616.0, w: 620.0, h: 56.0 });
+        assert_eq!(fl.avatar.x, CONTENT_PAD_X);
+        assert_eq!(fl.avatar.w, FOOTER_AVATAR_SIZE);
+        assert!(fl.name.x >= fl.avatar.x + fl.avatar.w);
+        assert!(fl.name.x + fl.name.w <= fl.folder_btn.x);
+        assert!(fl.folder_btn.x < fl.settings_btn.x);
+        assert!(fl.settings_btn.x < fl.power_btn.x);
+        assert_eq!(fl.power_btn.x + fl.power_btn.w, 620.0 - CONTENT_PAD_X);
+        for r in [fl.avatar, fl.folder_btn, fl.settings_btn, fl.power_btn] {
+            assert!(r.y >= fl.bar.y && r.y + r.h <= fl.bar.y + fl.bar.h);
+        }
+
+        let pf = power_flyout_layout(size, fl.power_btn);
+        assert_eq!(pf.rect.w, POWER_FLYOUT_W);
+        assert_eq!(pf.rect.h, POWER_FLYOUT_H);
+        assert_eq!(pf.rect.x + pf.rect.w, fl.power_btn.x + fl.power_btn.w);
+        assert_eq!(pf.rect.y + pf.rect.h, fl.bar.y - POWER_FLYOUT_GAP);
+        assert!(pf.rows[0].y + pf.rows[0].h <= pf.rows[1].y);
+        assert!(pf.rows[1].y + pf.rows[1].h < pf.divider_y);
+        assert!(pf.divider_y < pf.rows[2].y);
+        assert!(pf.rows[2].y + pf.rows[2].h <= pf.rows[3].y);
+        assert!(pf.rows[3].y + pf.rows[3].h <= pf.rect.y + pf.rect.h);
+
+        // Small panel clamps flyout and rows cleanly inside panel bounds.
+        let small = (220.0, 200.0);
+        let sfl = footer_layout(small);
+        let spf = power_flyout_layout(small, sfl.power_btn);
+        assert!(spf.rect.x >= POWER_FLYOUT_MARGIN);
+        assert!(spf.rect.y >= POWER_FLYOUT_MARGIN);
+        assert!(spf.rect.x + spf.rect.w <= small.0 - POWER_FLYOUT_MARGIN + 0.01);
+        assert!(spf.rect.y + spf.rect.h <= small.1 - POWER_FLYOUT_MARGIN + 0.01);
+        assert!(spf.rows[3].y + spf.rows[3].h <= spf.rect.y + spf.rect.h + 0.01);
+
+        // RTL mirrors avatar to the right and aligns mirrored Power flyout with mirrored button.
+        let m_avatar = visual_rect(fl.avatar, size.0, true);
+        let m_power = visual_rect(fl.power_btn, size.0, true);
+        let m_flyout = visual_rect(pf.rect, size.0, true);
+        assert!(m_avatar.x > size.0 / 2.0);
+        assert!(m_power.x < size.0 / 2.0);
+        assert!((m_flyout.x - m_power.x).abs() < 0.01);
     }
 }

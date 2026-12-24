@@ -783,3 +783,9 @@ Pin	고정
 Pin to Start	시작 화면에 고정
 Unpin	해제
 Unpin from Start	시작 화면에서 고정 해제
+Lock	잠금
+Sleep	절전
+Shut down	시스템 종료
+Confirm restart	다시 시작 확인
+Confirm shut down	종료 확인
+User	사용자

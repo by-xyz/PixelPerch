@@ -783,3 +783,9 @@ Pin	Anheften
 Pin to Start	An Start anheften
 Unpin	Lösen
 Unpin from Start	Von Start lösen
+Lock	Sperren
+Sleep	Energie sparen
+Shut down	Herunterfahren
+Confirm restart	Neustart bestätigen
+Confirm shut down	Herunterfahren bestätigen
+User	Benutzer
