@@ -800,3 +800,7 @@ Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other short
 Start Menu alignment	Căn chỉnh Menu Start
 Start Menu	Menu Start
 Floating glass Start Menu, pinned apps and search	Menu Start kính nổi, ứng dụng đã ghim và tìm kiếm
+Move left	Di chuyển sang trái
+Move right	Di chuyển sang phải
+Run as administrator	Chạy với quyền quản trị viên
+Uninstall	Gỡ cài đặt

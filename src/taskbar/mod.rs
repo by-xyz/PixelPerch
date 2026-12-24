@@ -286,6 +286,96 @@ pub fn start_anchor(monitor_rect: RectI) -> Option<(RectI, Option<RectI>, Side)>
     })
 }
 
+/// Finds `entry` in `list` by exact case-insensitive match first, then `same`.
+pub fn find_pin_index(list: &[String], entry: &str, same: impl Fn(&str, &str) -> bool) -> Option<usize> {
+    if entry.is_empty() {
+        return None;
+    }
+    list.iter()
+        .position(|e| e.eq_ignore_ascii_case(entry))
+        .or_else(|| list.iter().position(|e| same(e, entry)))
+}
+
+/// Computes `(next_list, now_pinned, removed_entry)` for toggling `entry` in `list`.
+pub fn toggle_pin_list(
+    list: &[String],
+    entry: &str,
+    same: impl Fn(&str, &str) -> bool,
+) -> (Vec<String>, bool, Option<String>) {
+    if let Some(idx) = find_pin_index(list, entry, same) {
+        (pins::pinned_without(list, idx), false, Some(list[idx].clone()))
+    } else {
+        let next = pins::pinned_with(list, entry);
+        let added = next.len() > list.len();
+        (next, added, None)
+    }
+}
+
+fn config_pinned_entries() -> Vec<String> {
+    let path = crate::config::config_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| crate::config::parse(&text).ok())
+        .and_then(|cfg| cfg.taskbar.pinned)
+        .unwrap_or_default()
+}
+
+fn snapshot_pinned_entries() -> Vec<String> {
+    if !BUSY.get()
+        && let Some(list) = HOST.with_borrow(|slot| slot.as_ref().and_then(|h| h.cfg.pinned.clone()))
+    {
+        return list;
+    }
+    config_pinned_entries()
+}
+
+/// Whether `entry` is currently pinned on PixelPerch's Glass Dock (or in `config.toml`
+/// when the dock is disabled). Safe to call from another module without holding its `RefCell`.
+pub fn is_pinned_entry(entry: &str) -> bool {
+    if entry.is_empty() {
+        return false;
+    }
+    let list = snapshot_pinned_entries();
+    if list.iter().any(|e| e.eq_ignore_ascii_case(entry)) {
+        return true;
+    }
+    let known = pins::Known::new(pins::keys_for);
+    find_pin_index(&list, entry, |a, b| known.same_app(a, b)).is_some()
+}
+
+/// Toggles `entry` on PixelPerch's Glass Dock, persists `[taskbar] pinned` to `config.toml`,
+/// and updates the live dock if active. Returns the new pinned state.
+pub fn toggle_pin_entry(entry: &str) -> bool {
+    if entry.is_empty() {
+        return false;
+    }
+    let list = snapshot_pinned_entries();
+    let known = pins::Known::new(pins::keys_for);
+    let (next, now_pinned, removed) = toggle_pin_list(&list, entry, |a, b| known.same_app(a, b));
+    if let Err(e) = crate::settings::edit::save_key(
+        "taskbar",
+        "pinned",
+        &crate::settings::edit::toml_array(&next),
+    ) {
+        log::debug(&format!("taskbar: {e}"));
+        return !now_pinned;
+    }
+    if !BUSY.get() {
+        enter(|slot| {
+            if let Some(h) = slot.as_mut() {
+                h.cfg.pinned = Some(next);
+                h.load_pins();
+                h.redraw_all();
+            }
+        });
+    }
+    if let Some(removed_entry) = removed {
+        let done = pins::unpin_from_windows(&removed_entry);
+        log::debug(&format!("taskbar: unpinned in Windows too: {done}"));
+    }
+    now_pinned
+}
+
 struct Host {
     mode: Mode,
     side: Side,
@@ -1818,5 +1908,26 @@ mod tests {
         assert!(!same_bars(&base, &TaskbarCfg { edge: crate::config::BarEdge::Left, ..base.clone() }));
         // Turning auto-hide on or off moves windows, not the docks.
         assert!(same_bars(&base, &TaskbarCfg { autohide: false, ..base.clone() }));
+    }
+
+    #[test]
+    fn find_and_toggle_pin_list_match_exact_or_same_app() {
+        let same = |a: &str, b: &str| a.trim_start_matches("alias:").eq_ignore_ascii_case(b.trim_start_matches("alias:"));
+        let list = vec!["C:\\Tools\\a.exe".to_string(), "shell:AppsFolder\\Pkg!App".to_string()];
+
+        assert_eq!(find_pin_index(&list, "", same), None);
+        assert_eq!(find_pin_index(&list, "c:\\tools\\A.EXE", same), Some(0));
+        assert_eq!(find_pin_index(&list, "alias:C:\\Tools\\a.exe", same), Some(0));
+        assert_eq!(find_pin_index(&list, "C:\\Tools\\b.exe", same), None);
+
+        let (added, pinned, removed) = toggle_pin_list(&list, "C:\\Tools\\b.exe", same);
+        assert!(pinned);
+        assert!(removed.is_none());
+        assert_eq!(added.len(), 3);
+
+        let (dropped, pinned, removed) = toggle_pin_list(&added, "alias:C:\\Tools\\a.exe", same);
+        assert!(!pinned);
+        assert_eq!(removed.as_deref(), Some("C:\\Tools\\a.exe"));
+        assert_eq!(dropped, vec!["shell:AppsFolder\\Pkg!App".to_string(), "C:\\Tools\\b.exe".to_string()]);
     }
 }

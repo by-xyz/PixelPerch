@@ -40,12 +40,14 @@ const ALL_APPS_PILL_RADIUS: f32 = 7.0;
 
 const HEADER_BTN_H: f32 = 28.0;
 const HEADER_BTN_RADIUS: f32 = 8.0;
-const SCROLLBAR_W: f32 = 4.0;
+pub const SCROLLBAR_W: f32 = 4.0;
+pub const SCROLLBAR_GRAB_W: f32 = 14.0;
 const SCROLLBAR_GUTTER: f32 = 10.0;
 
-const CTX_MENU_W: f32 = 196.0;
+const CTX_MENU_W: f32 = 224.0;
 const CTX_MENU_PAD: f32 = 6.0;
 const CTX_MENU_ROW_H: f32 = 32.0;
+const CTX_MENU_DIVIDER_H: f32 = 9.0;
 const CTX_MENU_MARGIN: f32 = 8.0;
 const CTX_MENU_RADIUS: f32 = 11.0;
 
@@ -56,7 +58,35 @@ const GLYPH_CHEVRON_RIGHT: char = '\u{E76C}';
 const GLYPH_PIN: char = '\u{E718}';
 const GLYPH_UNPIN: char = '\u{E77A}';
 const GLYPH_OPEN: char = '\u{E8A7}';
+const GLYPH_ADMIN: char = '\u{EA18}';
+const GLYPH_MOVE_LEFT: char = '\u{E72B}';
+const GLYPH_MOVE_RIGHT: char = '\u{E72A}';
 const GLYPH_FOLDER: char = '\u{E838}';
+const GLYPH_UNINSTALL: char = '\u{E74D}';
+
+/// Which scrollable Start Menu area owns an active scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollTarget {
+    Search,
+    Pinned,
+    AllApps,
+}
+
+/// Visual emphasis state for Start Menu scrollbars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ScrollbarVisual {
+    #[default]
+    Idle,
+    Hovered,
+    Dragging,
+}
+
+/// Outcome of pressing the primary mouse button inside a scrollbar grab strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollPress {
+    Thumb { grab_offset: f32 },
+    Track { new_offset: f32, grab_offset: f32 },
+}
 
 /// Active sub-view shown when the search box is empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -83,20 +113,45 @@ pub struct ResolvedPin {
     pub file_path: Option<String>,
 }
 
-/// Target captured when the user right-clicks a Pinned cell, All Apps row, or Recent card.
+/// Target captured when the user right-clicks a Pinned cell, All Apps row, Recent card, or Search result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextTarget {
     pub found: Found,
     pub pin_entry: Option<String>,
+    pub taskbar_entry: Option<String>,
     pub file_path: Option<String>,
+    pub elevate_path: Option<String>,
+    pub pinned_index: Option<usize>,
+    pub pinned_count: usize,
+}
+
+/// Raw item captured during a right-click while `HOST` is borrowed,
+/// before resolving COM/dock state outside the borrow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawContextHit {
+    pub anchor: (f32, f32),
+    pub found: Found,
+    pub pinned_pos: Option<(usize, usize)>,
 }
 
 /// Actions offered inside the in-window glass context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextAction {
     Open,
+    RunAsAdmin,
     TogglePin,
+    MoveLeft,
+    MoveRight,
+    ToggleTaskbarPin,
     OpenFileLocation,
+    Uninstall,
+}
+
+/// Visual entry inside the in-window context menu (action row or group divider).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuEntry {
+    Action(ContextAction),
+    Divider,
 }
 
 /// State of the in-window right-click context menu overlay.
@@ -105,6 +160,16 @@ pub struct ContextMenu {
     pub anchor: (f32, f32),
     pub target: ContextTarget,
     pub is_pinned: bool,
+    pub is_taskbar_pinned: bool,
+}
+
+/// Result of activating an item in the in-window context menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextOutcome {
+    None,
+    Redraw,
+    Launch(LaunchPlan),
+    ToggleTaskbarPin(String),
 }
 
 /// Escape key resolution across search, context menu, All Apps, and Pinned states.
@@ -288,6 +353,76 @@ pub fn file_path_for_found(f: &Found) -> Option<String> {
     }
 }
 
+/// Whether `path` points to a launchable desktop executable/shortcut/script
+/// that can be elevated with `"runas"`.
+pub fn is_elevatable_path(path: &str) -> bool {
+    if path.is_empty() || path.starts_with("::{") {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    [".exe", ".lnk", ".bat", ".cmd", ".msc"].iter().any(|ext| lower.ends_with(ext))
+}
+
+/// Converts a `Found` item into a Glass Dock pin entry when applicable.
+pub fn taskbar_entry_for_found(f: &Found) -> Option<String> {
+    match &f.target {
+        Target::App(id) => {
+            let entry = pins::app_pin_entry(id);
+            pins::is_valid_entry(&entry).then_some(entry)
+        }
+        Target::File(path)
+            if pins::is_valid_entry(path)
+                && (is_elevatable_path(path) || path.eq_ignore_ascii_case(FILE_EXPLORER_GUID)) =>
+        {
+            Some(path.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Resolves the backing executable path for a desktop app id.
+/// Call outside any `HOST` `RefCell` borrow (uses COM via `Shell`).
+pub fn resolve_app_program(id: &str) -> Option<String> {
+    use crate::taskbar::pins::{expand_known_folder, known_folder, program_of_app};
+    if let Some(raw) = program_of_app(id) {
+        let expanded = expand_known_folder(&raw, known_folder);
+        if !expanded.is_empty() && !expanded.starts_with("::{") && !expanded.starts_with('{') {
+            return Some(expanded);
+        }
+    }
+    if id.starts_with('{') {
+        let expanded = expand_known_folder(id, known_folder);
+        if !expanded.starts_with('{') && is_elevatable_path(&expanded) {
+            return Some(expanded);
+        }
+    }
+    None
+}
+
+/// Builds a full `ContextTarget` from a right-clicked item and any resolved app path.
+pub fn build_context_target(
+    found: Found,
+    resolved_app_program: Option<String>,
+    pinned_pos: Option<(usize, usize)>,
+) -> ContextTarget {
+    let pin_entry = pin_entry_for_found(&found);
+    let taskbar_entry = taskbar_entry_for_found(&found);
+    let file_path = match &found.target {
+        Target::App(_) => resolved_app_program.clone(),
+        _ => file_path_for_found(&found),
+    };
+    let elevate_path = match &found.target {
+        Target::App(_) => resolved_app_program,
+        Target::File(p) if is_elevatable_path(p) => Some(p.clone()),
+        _ => None,
+    };
+    let (pinned_index, pinned_count) = match pinned_pos {
+        Some((i, n)) => (Some(i), n),
+        None => (None, 0),
+    };
+    ContextTarget { found, pin_entry, taskbar_entry, file_path, elevate_path, pinned_index, pinned_count }
+}
+
 /// Rectangle (DIP) of cell `idx` inside the 6-column Pinned grid at `scroll`.
 pub fn pinned_cell_rect(grid: RectF, idx: usize, scroll: f32) -> RectF {
     let col = idx % PIN_COLS;
@@ -359,22 +494,74 @@ pub fn clamp_scroll(scroll: f32, view: RectF, content_h: f32, step: f32) -> (f32
     (clamped, info)
 }
 
-/// Actions displayed in the context menu for `target`.
-pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextAction> {
-    let mut items = vec![ContextAction::Open];
+/// Actions and group dividers displayed in the context menu for `target`.
+pub fn context_menu_entries(target: &ContextTarget) -> Vec<ContextMenuEntry> {
+    let mut g1 = vec![ContextAction::Open];
+    if target.elevate_path.is_some() {
+        g1.push(ContextAction::RunAsAdmin);
+    }
+    let mut g2 = Vec::new();
     if target.pin_entry.is_some() {
-        items.push(ContextAction::TogglePin);
+        g2.push(ContextAction::TogglePin);
     }
+    if matches!(target.pinned_index, Some(i) if i > 0) {
+        g2.push(ContextAction::MoveLeft);
+    }
+    if matches!(target.pinned_index, Some(i) if i + 1 < target.pinned_count) {
+        g2.push(ContextAction::MoveRight);
+    }
+    if target.taskbar_entry.is_some() {
+        g2.push(ContextAction::ToggleTaskbarPin);
+    }
+    let mut g3 = Vec::new();
     if target.file_path.is_some() {
-        items.push(ContextAction::OpenFileLocation);
+        g3.push(ContextAction::OpenFileLocation);
     }
-    items
+    if matches!(target.found.target, Target::App(_)) {
+        g3.push(ContextAction::Uninstall);
+    }
+
+    let mut out = Vec::new();
+    for group in [g1, g2, g3] {
+        if group.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(ContextMenuEntry::Divider);
+        }
+        out.extend(group.into_iter().map(ContextMenuEntry::Action));
+    }
+    out
+}
+
+/// Action items displayed in the context menu for `target` (without dividers).
+#[allow(dead_code)]
+pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextAction> {
+    context_menu_entries(target)
+        .into_iter()
+        .filter_map(|e| match e {
+            ContextMenuEntry::Action(a) => Some(a),
+            ContextMenuEntry::Divider => None,
+        })
+        .collect()
+}
+
+/// Logical height (DIP) of a context menu containing `entries`.
+pub fn context_menu_height(entries: &[ContextMenuEntry]) -> f32 {
+    CTX_MENU_PAD * 2.0
+        + entries
+            .iter()
+            .map(|e| match e {
+                ContextMenuEntry::Action(_) => CTX_MENU_ROW_H,
+                ContextMenuEntry::Divider => CTX_MENU_DIVIDER_H,
+            })
+            .sum::<f32>()
 }
 
 /// Computes the overlay context menu rectangle clamped inside `panel_size`.
-pub fn context_menu_rect(anchor: (f32, f32), item_count: usize, panel_size: (f32, f32)) -> RectF {
+pub fn context_menu_rect(anchor: (f32, f32), entries: &[ContextMenuEntry], panel_size: (f32, f32)) -> RectF {
     let w = CTX_MENU_W.min((panel_size.0 - 2.0 * CTX_MENU_MARGIN).max(80.0));
-    let h = CTX_MENU_PAD * 2.0 + item_count as f32 * CTX_MENU_ROW_H;
+    let h = context_menu_height(entries);
     let max_x = (panel_size.0 - w - CTX_MENU_MARGIN).max(CTX_MENU_MARGIN);
     let max_y = (panel_size.1 - h - CTX_MENU_MARGIN).max(CTX_MENU_MARGIN);
     RectF {
@@ -387,10 +574,10 @@ pub fn context_menu_rect(anchor: (f32, f32), item_count: usize, panel_size: (f32
 
 /// Determines what pressing `Esc` should do in the Start Menu.
 pub fn decide_escape(is_searching: bool, has_context_menu: bool, mode: HomeMode) -> HomeEscape {
-    if is_searching {
-        HomeEscape::ClearSearch
-    } else if has_context_menu {
+    if has_context_menu {
         HomeEscape::DismissContextMenu
+    } else if is_searching {
+        HomeEscape::ClearSearch
     } else if mode == HomeMode::AllApps {
         HomeEscape::BackToPinned
     } else {
@@ -398,18 +585,61 @@ pub fn decide_escape(is_searching: bool, has_context_menu: bool, mode: HomeMode)
     }
 }
 
+/// Grab strip rectangle (`14 DIP` wide) centered around the `4 DIP` scrollbar track.
+pub fn scrollbar_grab_rect(track_x: f32, view_y: f32, view_h: f32) -> RectF {
+    RectF {
+        x: track_x - (SCROLLBAR_GRAB_W - SCROLLBAR_W) / 2.0,
+        y: view_y,
+        w: SCROLLBAR_GRAB_W,
+        h: view_h,
+    }
+}
+
+/// Classifies a primary button press at `(dx, dy)` inside a scrollbar grab strip.
+pub fn scrollbar_press(info: &ScrollInfo, grab_rect: RectF, dx: f32, dy: f32) -> Option<ScrollPress> {
+    if !grab_rect.contains(dx, dy) {
+        return None;
+    }
+    let thumb = info.thumb()?;
+    if info.grabs(thumb.x + thumb.w * 0.5, dy) {
+        Some(ScrollPress::Thumb { grab_offset: dy - info.thumb_start() })
+    } else {
+        let grab_offset = thumb.h * 0.5;
+        let new_offset = info.offset_for(dy - grab_offset);
+        Some(ScrollPress::Track { new_offset, grab_offset })
+    }
+}
+
+/// Computes the clamped scroll offset while dragging a scrollbar thumb to `dy`.
+pub fn scrollbar_drag_offset(info: &ScrollInfo, grab_offset: f32, dy: f32) -> f32 {
+    info.offset_for(dy - grab_offset)
+}
+
 /// Draws a thin 4 DIP scrollbar track and thumb aligned to `track_x`.
-fn draw_scrollbar(p: &mut Painter, track_x: f32, view_y: f32, view_h: f32, info: &ScrollInfo, theme: &Theme) {
+pub(crate) fn draw_scrollbar(
+    p: &mut Painter,
+    track_x: f32,
+    view_y: f32,
+    view_h: f32,
+    info: &ScrollInfo,
+    visual: ScrollbarVisual,
+    theme: &Theme,
+) {
     let Some(thumb) = info.thumb() else { return };
+    let (track_alpha, thumb_alpha) = match visual {
+        ScrollbarVisual::Idle => (0x10, 0x48),
+        ScrollbarVisual::Hovered => (0x18, 0x78),
+        ScrollbarVisual::Dragging => (0x1E, 0xA0),
+    };
     p.round_rect(
         RectF { x: track_x, y: view_y, w: SCROLLBAR_W, h: view_h },
         SCROLLBAR_W / 2.0,
-        with_alpha(theme.text, 0x10),
+        with_alpha(theme.text, track_alpha),
     );
     p.round_rect(
         RectF { x: track_x, y: thumb.y, w: SCROLLBAR_W, h: thumb.h },
         SCROLLBAR_W / 2.0,
-        with_alpha(theme.text, 0x48),
+        with_alpha(theme.text, thumb_alpha),
     );
 }
 
@@ -578,47 +808,57 @@ impl HomeView {
         }
     }
 
-    /// Resolves a right-click target at `(x, y)` using the last drawn item bounds.
-    fn context_target_at(&self, x: f32, y: f32, search: &SearchState) -> Option<ContextTarget> {
-        let source = self.item_bounds.iter().rev().find(|b| b.rect.contains(x, y))?.kind;
+    /// Sets the Pinned grid scroll offset directly (e.g. from scrollbar drag/jump).
+    pub fn set_pinned_scroll(&mut self, offset: f32) -> bool {
+        let content_h = pinned_content_height(self.pins.entries().len());
+        let (next, _) = clamp_scroll(offset, self.pinned_view, content_h, PIN_WHEEL_STEP);
+        let changed = (next - self.pinned_scroll).abs() > 0.01;
+        self.pinned_scroll = next;
+        changed
+    }
+
+    /// Sets the All Apps list scroll offset directly (e.g. from scrollbar drag/jump).
+    pub fn set_all_apps_scroll(&mut self, offset: f32) -> bool {
+        let content_h = all_apps_content_height(&self.grouped);
+        let (next, _) = clamp_scroll(offset, self.all_apps_view, content_h, ALL_APPS_WHEEL_STEP);
+        let changed = (next - self.all_apps_scroll).abs() > 0.01;
+        self.all_apps_scroll = next;
+        changed
+    }
+
+    /// Captures a right-clicked item from the Pinned, Recent, or All Apps views
+    /// while `HOST` is borrowed (no COM or dock calls).
+    pub fn hit_right_click(&self, pt: (f32, f32), search: &SearchState) -> Option<RawContextHit> {
+        let source = self.item_bounds.iter().rev().find(|b| b.rect.contains(pt.0, pt.1))?.kind;
         match source {
             RightClickSource::Pinned(idx) => {
                 let entry = self.pins.entries().get(idx)?;
                 let resolved = resolve_pin(entry, search.apps());
-                Some(ContextTarget {
+                Some(RawContextHit {
+                    anchor: pt,
                     found: Found { name: resolved.name, detail: String::new(), target: resolved.target },
-                    pin_entry: Some(resolved.entry),
-                    file_path: resolved.file_path,
+                    pinned_pos: Some((idx, self.pins.entries().len())),
                 })
             }
             RightClickSource::Recent(idx) => {
                 let found = search.recent().get(idx)?.clone();
-                let pin_entry = pin_entry_for_found(&found);
-                let file_path = file_path_for_found(&found);
-                Some(ContextTarget { found, pin_entry, file_path })
+                Some(RawContextHit { anchor: pt, found, pinned_pos: None })
             }
             RightClickSource::AllApp(row_idx) => {
                 let AllAppsRow::App(app) = self.grouped.get(row_idx)? else { return None };
-                let entry = pins::app_pin_entry(&app.id);
-                Some(ContextTarget {
+                Some(RawContextHit {
+                    anchor: pt,
                     found: Found { name: app.name.clone(), detail: "App".into(), target: Target::App(app.id.clone()) },
-                    pin_entry: pins::is_valid_entry(&entry).then_some(entry),
-                    file_path: None,
+                    pinned_pos: None,
                 })
             }
         }
     }
 
-    /// Opens the in-window context menu at `pt` when over a valid item, or closes
-    /// an existing menu otherwise. Returns `true` when a redraw is needed.
-    pub fn open_context_menu_at(&mut self, pt: (f32, f32), search: &SearchState) -> bool {
-        if let Some(target) = self.context_target_at(pt.0, pt.1, search) {
-            let is_pinned = target.pin_entry.as_deref().is_some_and(|e| self.pins.contains(e));
-            self.context_menu = Some(ContextMenu { anchor: pt, target, is_pinned });
-            true
-        } else {
-            self.context_menu.take().is_some()
-        }
+    /// Stores a fully resolved context menu overlay.
+    pub fn set_context_menu(&mut self, anchor: (f32, f32), target: ContextTarget, is_taskbar_pinned: bool) {
+        let is_pinned = target.pin_entry.as_deref().is_some_and(|e| self.pins.contains(e));
+        self.context_menu = Some(ContextMenu { anchor, target, is_pinned, is_taskbar_pinned });
     }
 
     /// Toggles the pin state of the All Apps row at `row_idx`.
@@ -629,35 +869,77 @@ impl HomeView {
         true
     }
 
-    /// Executes a non-launch context menu action (`TogglePin`) or returns a `LaunchPlan`.
-    pub fn activate_context_item(&mut self, action: ContextAction, search: &SearchState) -> Option<LaunchPlan> {
-        let menu = self.context_menu.take()?;
+    /// Executes a context menu action, returning a `ContextOutcome` for any
+    /// follow-up redraw or work that must run outside `HOST` borrows.
+    pub fn activate_context_item(&mut self, action: ContextAction, search: &SearchState) -> ContextOutcome {
+        let Some(menu) = self.context_menu.take() else {
+            return ContextOutcome::None;
+        };
         match action {
-            ContextAction::TogglePin => {
-                if let Some(entry) = &menu.target.pin_entry {
-                    self.pins.toggle(entry);
-                }
-                None
-            }
             ContextAction::Open => {
                 let item = menu.target.found;
                 let recent_item = (!matches!(item.target, Target::Answer(_) | Target::Window(_))).then(|| item.clone());
-                Some(LaunchPlan {
+                ContextOutcome::Launch(LaunchPlan {
                     index: 0,
                     action: LaunchAction::Open(item),
                     recent_item,
                     many: search.many().to_vec(),
                 })
             }
+            ContextAction::RunAsAdmin => {
+                let Some(path) = menu.target.elevate_path else {
+                    return ContextOutcome::Redraw;
+                };
+                let item = menu.target.found;
+                let recent_item = (!matches!(item.target, Target::Answer(_) | Target::Window(_))).then_some(item);
+                ContextOutcome::Launch(LaunchPlan {
+                    index: 0,
+                    action: LaunchAction::RunAsAdmin(path),
+                    recent_item,
+                    many: Vec::new(),
+                })
+            }
+            ContextAction::TogglePin => {
+                if let Some(entry) = &menu.target.pin_entry {
+                    self.pins.toggle(entry);
+                }
+                ContextOutcome::Redraw
+            }
+            ContextAction::MoveLeft => {
+                if let Some(idx) = menu.target.pinned_index
+                    && idx > 0
+                {
+                    self.pins.move_item(idx, idx - 1);
+                }
+                ContextOutcome::Redraw
+            }
+            ContextAction::MoveRight => {
+                if let Some(idx) = menu.target.pinned_index {
+                    self.pins.move_item(idx, idx + 1);
+                }
+                ContextOutcome::Redraw
+            }
+            ContextAction::ToggleTaskbarPin => match menu.target.taskbar_entry {
+                Some(entry) => ContextOutcome::ToggleTaskbarPin(entry),
+                None => ContextOutcome::Redraw,
+            },
             ContextAction::OpenFileLocation => {
-                let path = menu.target.file_path?;
-                Some(LaunchPlan {
+                let Some(path) = menu.target.file_path else {
+                    return ContextOutcome::Redraw;
+                };
+                ContextOutcome::Launch(LaunchPlan {
                     index: 0,
                     action: LaunchAction::ShowInFolder(path),
                     recent_item: None,
                     many: Vec::new(),
                 })
             }
+            ContextAction::Uninstall => ContextOutcome::Launch(LaunchPlan {
+                index: 0,
+                action: LaunchAction::Uninstall,
+                recent_item: None,
+                many: Vec::new(),
+            }),
         }
     }
 
@@ -702,20 +984,45 @@ impl HomeView {
     }
 
     /// Renders either the `01-Home` Pinned/Recent view or `02-All-Apps-Power` list,
-    /// plus the optional in-window context menu overlay.
-    pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), search: &mut SearchState, hits: &mut Vec<HomeHit>) {
+    /// returning the active scrollbar metadata when scrollable.
+    pub fn draw(
+        &mut self,
+        p: &mut Painter,
+        size: (f32, f32),
+        search: &mut SearchState,
+        scroll_visual: ScrollbarVisual,
+        hits: &mut Vec<HomeHit>,
+    ) -> Option<(ScrollTarget, ScrollInfo, RectF)> {
         let theme = p.theme.clone();
         self.item_bounds.clear();
         match self.mode {
-            HomeMode::Pinned => self.draw_pinned(p, size, search, &theme, hits),
-            HomeMode::AllApps => self.draw_all_apps(p, size, search, &theme, hits),
-        }
-        if let Some(menu) = self.context_menu.clone() {
-            self.draw_context_menu(p, size, &menu, &theme, hits);
+            HomeMode::Pinned => self.draw_pinned(p, size, search, &theme, scroll_visual, hits),
+            HomeMode::AllApps => self.draw_all_apps(p, size, search, &theme, scroll_visual, hits),
         }
     }
 
-    fn draw_pinned(&mut self, p: &mut Painter, size: (f32, f32), search: &mut SearchState, theme: &Theme, hits: &mut Vec<HomeHit>) {
+    /// Renders the in-window right-click context menu overlay above body and footer chrome.
+    pub fn draw_context_menu_if_open(
+        &self,
+        p: &mut Painter,
+        size: (f32, f32),
+        theme: &Theme,
+        hits: &mut Vec<HomeHit>,
+    ) {
+        if let Some(menu) = self.context_menu.as_ref() {
+            self.draw_context_menu(p, size, menu, theme, hits);
+        }
+    }
+
+    fn draw_pinned(
+        &mut self,
+        p: &mut Painter,
+        size: (f32, f32),
+        search: &mut SearchState,
+        theme: &Theme,
+        scroll_visual: ScrollbarVisual,
+        hits: &mut Vec<HomeHit>,
+    ) -> Option<(ScrollTarget, ScrollInfo, RectF)> {
         let layout = pinned_home_layout(size, self.show_recent);
         let head_st = TextStyle { size: 14.0, weight: 600, color: theme.text, ..TextStyle::default() };
         p.text(tr("Pinned"), layout.header, &head_st);
@@ -729,6 +1036,7 @@ impl HomeView {
         let content_h = pinned_content_height(entries.len());
         let (scroll, scroll_info) = clamp_scroll(self.pinned_scroll, grid, content_h, PIN_WHEEL_STEP);
         self.pinned_scroll = scroll;
+        let mut active_scroll = None;
 
         if entries.is_empty() {
             let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
@@ -772,7 +1080,11 @@ impl HomeView {
                 }
             }
             p.pop_clip();
-            draw_scrollbar(p, grid.x + grid.w + 6.0, grid.y, grid.h, &scroll_info, theme);
+            if scroll_info.thumb().is_some() {
+                let track_x = grid.x + grid.w + 6.0;
+                draw_scrollbar(p, track_x, grid.y, grid.h, &scroll_info, scroll_visual, theme);
+                active_scroll = Some((ScrollTarget::Pinned, scroll_info, scrollbar_grab_rect(track_x, grid.y, grid.h)));
+            }
         }
 
         if let (Some(divider_y), Some(recent_header), Some(recent_grid)) =
@@ -841,9 +1153,18 @@ impl HomeView {
                 }
             }
         }
+        active_scroll
     }
 
-    fn draw_all_apps(&mut self, p: &mut Painter, size: (f32, f32), search: &mut SearchState, theme: &Theme, hits: &mut Vec<HomeHit>) {
+    fn draw_all_apps(
+        &mut self,
+        p: &mut Painter,
+        size: (f32, f32),
+        search: &mut SearchState,
+        theme: &Theme,
+        scroll_visual: ScrollbarVisual,
+        hits: &mut Vec<HomeHit>,
+    ) -> Option<(ScrollTarget, ScrollInfo, RectF)> {
         self.ensure_grouped(search);
         let header = super::layout::home_header_rect(size);
         let head_st = TextStyle { size: 14.0, weight: 600, color: theme.text, ..TextStyle::default() };
@@ -861,7 +1182,7 @@ impl HomeView {
         if self.grouped.is_empty() {
             let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
             p.text(tr("Loading apps…"), viewport, &st);
-            return;
+            return None;
         }
 
         let has_bar = scroll_info.thumb().is_some();
@@ -943,7 +1264,13 @@ impl HomeView {
         }
         p.pop_clip();
 
-        draw_scrollbar(p, viewport.x + viewport.w - SCROLLBAR_W, viewport.y, viewport.h, &scroll_info, theme);
+        if has_bar {
+            let track_x = viewport.x + viewport.w - SCROLLBAR_W;
+            draw_scrollbar(p, track_x, viewport.y, viewport.h, &scroll_info, scroll_visual, theme);
+            Some((ScrollTarget::AllApps, scroll_info, scrollbar_grab_rect(track_x, viewport.y, viewport.h)))
+        } else {
+            None
+        }
     }
 
     fn draw_context_menu(&self, p: &mut Painter, size: (f32, f32), menu: &ContextMenu, theme: &Theme, hits: &mut Vec<HomeHit>) {
@@ -952,30 +1279,63 @@ impl HomeView {
             kind: HomeHitKind::DismissContextMenu,
             hoverable: false,
         });
-        let items = context_menu_items(&menu.target);
-        let rect = context_menu_rect(menu.anchor, items.len(), size);
+        let entries = context_menu_entries(&menu.target);
+        let rect = context_menu_rect(menu.anchor, &entries, size);
         p.round_rect(rect, CTX_MENU_RADIUS, context_menu_fill(theme));
         p.round_rect_stroke(rect, CTX_MENU_RADIUS, 1.0, with_alpha(theme.text, 0x2A));
 
         let st = TextStyle { size: 12.5, weight: 400, color: theme.text, ..TextStyle::default() };
-        for (i, action) in items.into_iter().enumerate() {
-            let row = RectF {
-                x: rect.x + CTX_MENU_PAD,
-                y: rect.y + CTX_MENU_PAD + i as f32 * CTX_MENU_ROW_H,
-                w: (rect.w - 2.0 * CTX_MENU_PAD).max(0.0),
-                h: CTX_MENU_ROW_H,
-            };
-            let (glyph, label) = match action {
-                ContextAction::Open => (GLYPH_OPEN, tr("Open")),
-                ContextAction::TogglePin if menu.is_pinned => (GLYPH_UNPIN, tr("Unpin from Start")),
-                ContextAction::TogglePin => (GLYPH_PIN, tr("Pin to Start")),
-                ContextAction::OpenFileLocation => (GLYPH_FOLDER, tr("Open file location")),
-            };
-            p.icon(glyph, RectF { x: row.x + 6.0, y: row.y, w: 18.0, h: row.h }, 13.0, theme.subtext);
-            p.text(label, RectF { x: row.x + 30.0, y: row.y, w: (row.w - 36.0).max(0.0), h: row.h }, &st);
-            hits.push(HomeHit { rect: row, kind: HomeHitKind::ContextItem(action), hoverable: true });
+        let mut y = rect.y + CTX_MENU_PAD;
+        for entry in entries {
+            match entry {
+                ContextMenuEntry::Divider => {
+                    let line = RectF {
+                        x: rect.x + CTX_MENU_PAD + 6.0,
+                        y: y + (CTX_MENU_DIVIDER_H - 1.0) / 2.0,
+                        w: (rect.w - 2.0 * CTX_MENU_PAD - 12.0).max(0.0),
+                        h: 1.0,
+                    };
+                    p.round_rect(line, 0.0, with_alpha(theme.text, 0x16));
+                    y += CTX_MENU_DIVIDER_H;
+                }
+                ContextMenuEntry::Action(action) => {
+                    let row = RectF {
+                        x: rect.x + CTX_MENU_PAD,
+                        y,
+                        w: (rect.w - 2.0 * CTX_MENU_PAD).max(0.0),
+                        h: CTX_MENU_ROW_H,
+                    };
+                    let (glyph, label) = match action {
+                        ContextAction::Open => (GLYPH_OPEN, tr("Open")),
+                        ContextAction::RunAsAdmin => (GLYPH_ADMIN, tr("Run as administrator")),
+                        ContextAction::TogglePin if menu.is_pinned => (GLYPH_UNPIN, tr("Unpin from Start")),
+                        ContextAction::TogglePin => (GLYPH_PIN, tr("Pin to Start")),
+                        ContextAction::MoveLeft => (GLYPH_MOVE_LEFT, tr("Move left")),
+                        ContextAction::MoveRight => (GLYPH_MOVE_RIGHT, tr("Move right")),
+                        ContextAction::ToggleTaskbarPin if menu.is_taskbar_pinned => (GLYPH_UNPIN, tr("Unpin from taskbar")),
+                        ContextAction::ToggleTaskbarPin => (GLYPH_PIN, tr("Pin to taskbar")),
+                        ContextAction::OpenFileLocation => (GLYPH_FOLDER, tr("Open file location")),
+                        ContextAction::Uninstall => (GLYPH_UNINSTALL, tr("Uninstall")),
+                    };
+                    p.icon(glyph, RectF { x: row.x + 6.0, y: row.y, w: 18.0, h: row.h }, 13.0, theme.subtext);
+                    p.text(label, RectF { x: row.x + 30.0, y: row.y, w: (row.w - 36.0).max(0.0), h: row.h }, &st);
+                    hits.push(HomeHit { rect: row, kind: HomeHitKind::ContextItem(action), hoverable: true });
+                    y += CTX_MENU_ROW_H;
+                }
+            }
         }
     }
+}
+
+/// Captures a right-clicked app or file result from the active Search list
+/// while `HOST` is borrowed (no COM or dock calls).
+pub fn raw_search_context_hit(pt: (f32, f32), search: &SearchState) -> Option<RawContextHit> {
+    let found = search.result_at(pt.0, pt.1)?;
+    matches!(found.target, Target::App(_) | Target::File(_)).then(|| RawContextHit {
+        anchor: pt,
+        found: found.clone(),
+        pinned_pos: None,
+    })
 }
 
 #[cfg(test)]
@@ -1084,24 +1444,103 @@ mod tests {
 
     #[test]
     fn context_menu_items_clamping_and_pin_toggle_work() {
-        let app_target = ContextTarget {
-            found: Found { name: "Notepad".into(), detail: "App".into(), target: Target::App("notepad".into()) },
-            pin_entry: Some(pins::app_pin_entry("notepad")),
-            file_path: None,
-        };
-        assert_eq!(context_menu_items(&app_target), [ContextAction::Open, ContextAction::TogglePin]);
+        let app_target = build_context_target(
+            Found { name: "Notepad".into(), detail: "App".into(), target: Target::App("notepad".into()) },
+            None,
+            None,
+        );
+        assert_eq!(
+            context_menu_entries(&app_target),
+            [
+                ContextMenuEntry::Action(ContextAction::Open),
+                ContextMenuEntry::Divider,
+                ContextMenuEntry::Action(ContextAction::TogglePin),
+                ContextMenuEntry::Action(ContextAction::ToggleTaskbarPin),
+                ContextMenuEntry::Divider,
+                ContextMenuEntry::Action(ContextAction::Uninstall),
+            ]
+        );
 
-        let file_target = ContextTarget {
-            found: Found { name: "Notes.txt".into(), detail: "C:\\Docs".into(), target: Target::File("C:\\Docs\\Notes.txt".into()) },
-            pin_entry: Some("C:\\Docs\\Notes.txt".into()),
-            file_path: Some("C:\\Docs\\Notes.txt".into()),
-        };
+        let desktop_pinned_mid = build_context_target(
+            Found { name: "Code".into(), detail: "App".into(), target: Target::App("Code".into()) },
+            Some("C:\\Apps\\Code.exe".into()),
+            Some((1, 3)),
+        );
+        assert_eq!(
+            context_menu_entries(&desktop_pinned_mid),
+            [
+                ContextMenuEntry::Action(ContextAction::Open),
+                ContextMenuEntry::Action(ContextAction::RunAsAdmin),
+                ContextMenuEntry::Divider,
+                ContextMenuEntry::Action(ContextAction::TogglePin),
+                ContextMenuEntry::Action(ContextAction::MoveLeft),
+                ContextMenuEntry::Action(ContextAction::MoveRight),
+                ContextMenuEntry::Action(ContextAction::ToggleTaskbarPin),
+                ContextMenuEntry::Divider,
+                ContextMenuEntry::Action(ContextAction::OpenFileLocation),
+                ContextMenuEntry::Action(ContextAction::Uninstall),
+            ]
+        );
+
+        let pinned_first = build_context_target(
+            Found { name: "First".into(), detail: "App".into(), target: Target::App("First".into()) },
+            None,
+            Some((0, 2)),
+        );
+        assert!(!context_menu_items(&pinned_first).contains(&ContextAction::MoveLeft));
+        assert!(context_menu_items(&pinned_first).contains(&ContextAction::MoveRight));
+
+        let pinned_last = build_context_target(
+            Found { name: "Last".into(), detail: "App".into(), target: Target::App("Last".into()) },
+            None,
+            Some((1, 2)),
+        );
+        assert!(context_menu_items(&pinned_last).contains(&ContextAction::MoveLeft));
+        assert!(!context_menu_items(&pinned_last).contains(&ContextAction::MoveRight));
+
+        let pinned_only = build_context_target(
+            Found { name: "Only".into(), detail: "App".into(), target: Target::App("Only".into()) },
+            None,
+            Some((0, 1)),
+        );
+        assert!(!context_menu_items(&pinned_only).contains(&ContextAction::MoveLeft));
+        assert!(!context_menu_items(&pinned_only).contains(&ContextAction::MoveRight));
+
+        let file_target = build_context_target(
+            Found { name: "Notes.txt".into(), detail: "C:\\Docs".into(), target: Target::File("C:\\Docs\\Notes.txt".into()) },
+            None,
+            None,
+        );
         assert_eq!(
             context_menu_items(&file_target),
             [ContextAction::Open, ContextAction::TogglePin, ContextAction::OpenFileLocation]
         );
 
-        let clamped = context_menu_rect((610.0, 660.0), 3, (620.0, 672.0));
+        let exe_target = build_context_target(
+            Found { name: "tool.exe".into(), detail: "C:\\Tools".into(), target: Target::File("C:\\Tools\\tool.exe".into()) },
+            None,
+            None,
+        );
+        assert_eq!(
+            context_menu_items(&exe_target),
+            [
+                ContextAction::Open,
+                ContextAction::RunAsAdmin,
+                ContextAction::TogglePin,
+                ContextAction::ToggleTaskbarPin,
+                ContextAction::OpenFileLocation,
+            ]
+        );
+        assert!(is_elevatable_path("C:\\Tools\\app.EXE"));
+        assert!(is_elevatable_path("C:\\Tools\\app.lnk"));
+        assert!(is_elevatable_path("C:\\Tools\\run.bat"));
+        assert!(is_elevatable_path("C:\\Tools\\run.cmd"));
+        assert!(is_elevatable_path("C:\\Windows\\System32\\services.msc"));
+        assert!(!is_elevatable_path("C:\\Docs\\Notes.txt"));
+        assert!(!is_elevatable_path(FILE_EXPLORER_GUID));
+
+        let entries = context_menu_entries(&desktop_pinned_mid);
+        let clamped = context_menu_rect((610.0, 660.0), &entries, (620.0, 672.0));
         assert!(clamped.x + clamped.w <= 620.0 - CTX_MENU_MARGIN + 0.01);
         assert!(clamped.y + clamped.h <= 672.0 - CTX_MENU_MARGIN + 0.01);
 
@@ -1109,24 +1548,120 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let mut view = HomeView::default();
         view.pins = PinList::load(file.clone(), &[]);
-        view.context_menu = Some(ContextMenu { anchor: (40.0, 40.0), target: app_target.clone(), is_pinned: false });
+        view.set_context_menu((40.0, 40.0), app_target.clone(), false);
         let search = SearchState::new();
-        assert!(view.activate_context_item(ContextAction::TogglePin, &search).is_none());
+        assert_eq!(view.activate_context_item(ContextAction::TogglePin, &search), ContextOutcome::Redraw);
         assert!(!view.has_context_menu());
         assert!(view.pins.contains(&pins::app_pin_entry("notepad")));
         assert_eq!(PinList::load(file.clone(), &[]).entries(), [pins::app_pin_entry("notepad").as_str()]);
 
+        // MoveRight / MoveLeft persist pin reordering.
+        assert!(view.pins.add(&pins::app_pin_entry("calc")));
+        let first_target = build_context_target(
+            Found { name: "Notepad".into(), detail: "App".into(), target: Target::App("notepad".into()) },
+            None,
+            Some((0, 2)),
+        );
+        view.set_context_menu((40.0, 40.0), first_target, false);
+        assert_eq!(view.activate_context_item(ContextAction::MoveRight, &search), ContextOutcome::Redraw);
+        assert_eq!(
+            view.pins.entries(),
+            [pins::app_pin_entry("calc"), pins::app_pin_entry("notepad")]
+        );
+        let moved_target = build_context_target(
+            Found { name: "Notepad".into(), detail: "App".into(), target: Target::App("notepad".into()) },
+            None,
+            Some((1, 2)),
+        );
+        view.set_context_menu((40.0, 40.0), moved_target, false);
+        assert_eq!(view.activate_context_item(ContextAction::MoveLeft, &search), ContextOutcome::Redraw);
+        assert_eq!(
+            view.pins.entries(),
+            [pins::app_pin_entry("notepad"), pins::app_pin_entry("calc")]
+        );
+
+        // RunAsAdmin returns a LaunchPlan with RunAsAdmin action.
+        view.set_context_menu((40.0, 40.0), desktop_pinned_mid, false);
+        match view.activate_context_item(ContextAction::RunAsAdmin, &search) {
+            ContextOutcome::Launch(plan) => {
+                assert_eq!(plan.action, LaunchAction::RunAsAdmin("C:\\Apps\\Code.exe".into()));
+            }
+            other => panic!("expected RunAsAdmin launch, got {other:?}"),
+        }
+
+        // ToggleTaskbarPin returns the entry to toggle outside HOST borrow.
+        view.set_context_menu((40.0, 40.0), app_target.clone(), false);
+        assert_eq!(
+            view.activate_context_item(ContextAction::ToggleTaskbarPin, &search),
+            ContextOutcome::ToggleTaskbarPin(pins::app_pin_entry("notepad"))
+        );
+
+        // Uninstall returns Uninstall launch plan.
+        view.set_context_menu((40.0, 40.0), app_target, false);
+        match view.activate_context_item(ContextAction::Uninstall, &search) {
+            ContextOutcome::Launch(plan) => {
+                assert_eq!(plan.action, LaunchAction::Uninstall);
+                assert!(plan.recent_item.is_none());
+            }
+            other => panic!("expected Uninstall launch, got {other:?}"),
+        }
+
         // Clicking OpenFileLocation returns a ShowInFolder plan with no Recent side effect.
-        view.context_menu = Some(ContextMenu { anchor: (40.0, 40.0), target: file_target, is_pinned: false });
-        let plan = view.activate_context_item(ContextAction::OpenFileLocation, &search).unwrap();
-        assert_eq!(plan.action, LaunchAction::ShowInFolder("C:\\Docs\\Notes.txt".into()));
-        assert!(plan.recent_item.is_none());
+        view.set_context_menu((40.0, 40.0), file_target, false);
+        match view.activate_context_item(ContextAction::OpenFileLocation, &search) {
+            ContextOutcome::Launch(plan) => {
+                assert_eq!(plan.action, LaunchAction::ShowInFolder("C:\\Docs\\Notes.txt".into()));
+                assert!(plan.recent_item.is_none());
+            }
+            other => panic!("expected ShowInFolder launch, got {other:?}"),
+        }
         let _ = std::fs::remove_file(&file);
     }
 
     #[test]
-    fn escape_transitions_follow_search_menu_all_apps_then_close() {
-        assert_eq!(decide_escape(true, true, HomeMode::AllApps), HomeEscape::ClearSearch);
+    fn scrollbar_press_drag_jump_and_rtl_coordinates() {
+        let view = RectF { x: 28.0, y: 122.0, w: 564.0, h: 252.0 };
+        let (_, info) = clamp_scroll(0.0, view, 1008.0, PIN_WHEEL_STEP);
+        let track_x = view.x + view.w - SCROLLBAR_W;
+        let grab = scrollbar_grab_rect(track_x, view.y, view.h);
+        assert_eq!(grab.w, SCROLLBAR_GRAB_W);
+        assert!((grab.x + grab.w / 2.0 - (track_x + SCROLLBAR_W / 2.0)).abs() < 0.01);
+
+        let thumb = info.thumb().unwrap();
+        // Press on thumb starts drag preserving grab offset.
+        let p_thumb = scrollbar_press(&info, grab, track_x + 1.0, thumb.y + 10.0).unwrap();
+        match p_thumb {
+            ScrollPress::Thumb { grab_offset } => {
+                assert!((grab_offset - 10.0).abs() < 0.01);
+                let dragged = scrollbar_drag_offset(&info, grab_offset, thumb.y + 110.0);
+                assert!(dragged > 0.0 && dragged <= info.max());
+                assert_eq!(scrollbar_drag_offset(&info, grab_offset, -100.0), 0.0);
+                assert_eq!(scrollbar_drag_offset(&info, grab_offset, 2000.0), info.max());
+            }
+            other => panic!("expected Thumb press, got {other:?}"),
+        }
+
+        // Press on track below thumb jumps and centers thumb on cursor.
+        let track_y = view.y + view.h - 20.0;
+        match scrollbar_press(&info, grab, track_x + 1.0, track_y).unwrap() {
+            ScrollPress::Track { new_offset, grab_offset } => {
+                assert!((grab_offset - thumb.h / 2.0).abs() < 0.01);
+                assert!(new_offset > 0.0 && new_offset <= info.max());
+            }
+            other => panic!("expected Track press, got {other:?}"),
+        }
+
+        // Outside grab strip returns None.
+        assert!(scrollbar_press(&info, grab, track_x - 30.0, thumb.y + 10.0).is_none());
+
+        // RTL: physical pointer on mirrored left edge maps back into logical grab strip.
+        let (dx, dy) = super::super::layout::client_to_dip((620.0 - (track_x + 2.0)) as i32, (thumb.y + 10.0) as i32, 1.0, 620.0, true);
+        assert!(matches!(scrollbar_press(&info, grab, dx, dy), Some(ScrollPress::Thumb { .. })));
+    }
+
+    #[test]
+    fn escape_transitions_follow_menu_search_all_apps_then_close() {
+        assert_eq!(decide_escape(true, true, HomeMode::AllApps), HomeEscape::DismissContextMenu);
         assert_eq!(decide_escape(true, false, HomeMode::Pinned), HomeEscape::ClearSearch);
         assert_eq!(decide_escape(false, true, HomeMode::AllApps), HomeEscape::DismissContextMenu);
         assert_eq!(decide_escape(false, true, HomeMode::Pinned), HomeEscape::DismissContextMenu);

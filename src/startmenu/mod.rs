@@ -16,8 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    KillTimer, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_TIMER,
+    KillTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_TIMER,
 };
 
 use crate::config::{StartMenuCfg, Theme};
@@ -26,9 +26,10 @@ use crate::layout::{RectF, RectI};
 use crate::log;
 use crate::monitors::{self, MonitorInfo};
 use crate::render::device::RenderDevice;
-use crate::search::News;
+use crate::search::{News, Target};
 use crate::taskbar::geometry::Side;
 use crate::ui::painter::TextCache;
+use crate::ui::scroll::ScrollInfo;
 use crate::window::foreground::{self, AppWindow};
 
 #[allow(unused_imports)]
@@ -165,6 +166,9 @@ struct StartMenuHost {
     home: view::HomeView,
     power: power::PowerMenuState,
     hits: Vec<MenuHit>,
+    active_scroll: Option<(view::ScrollTarget, ScrollInfo, RectF)>,
+    scroll_drag: Option<(view::ScrollTarget, ScrollInfo, f32)>,
+    scroll_hovered: bool,
     half_char: Option<u16>,
     tracking_leave: bool,
 }
@@ -182,13 +186,25 @@ fn sync_hover(h: &mut StartMenuHost) {
     if h.phase != WindowPhase::Open {
         return;
     }
-    let next = resolve_hover(&h.hits, h.cursor_dip);
+    let next = if h.scroll_drag.is_some() || h.scroll_hovered {
+        None
+    } else {
+        resolve_hover(&h.hits, h.cursor_dip)
+    };
     if next != h.last_hover {
         h.last_hover = next;
         let theme = h.theme.clone();
         if let Some(w) = h.window.as_mut() {
             w.show_hover(next, &theme);
         }
+    }
+}
+
+fn apply_scroll_offset(h: &mut StartMenuHost, target: view::ScrollTarget, offset: f32) -> bool {
+    match target {
+        view::ScrollTarget::Search => h.search.set_scroll(offset),
+        view::ScrollTarget::Pinned => h.home.set_pinned_scroll(offset),
+        view::ScrollTarget::AllApps => h.home.set_all_apps_scroll(offset),
     }
 }
 
@@ -199,27 +215,45 @@ fn redraw_host(h: &mut StartMenuHost) {
     let (Some(win), Some(dev)) = (h.window.as_ref(), h.dev.as_ref()) else { return };
     let size = win.size;
     let theme = h.theme.clone();
+    let scroll_visual = if h.scroll_drag.is_some() {
+        view::ScrollbarVisual::Dragging
+    } else if h.scroll_hovered {
+        view::ScrollbarVisual::Hovered
+    } else {
+        view::ScrollbarVisual::Idle
+    };
     let mut search_hits = Vec::new();
     let mut home_hits = Vec::new();
     let mut footer_hits = Vec::new();
+    let mut ctx_hits = Vec::new();
     let mut power_hits = Vec::new();
+    let mut active_scroll = None;
     let res = win.draw(dev, &h.text, &theme, |p| {
         window::draw_shell_chrome(p, size, &theme);
         h.search.draw_bar(p, size, &mut search_hits);
         if h.search.is_searching() {
-            h.search.draw_results(p, size, &mut search_hits);
+            active_scroll = h
+                .search
+                .draw_results(p, size, scroll_visual, &mut search_hits)
+                .map(|(info, grab)| (view::ScrollTarget::Search, info, grab));
         } else {
-            h.home.draw(p, size, &mut h.search, &mut home_hits);
+            active_scroll = h.home.draw(p, size, &mut h.search, scroll_visual, &mut home_hits);
         }
         h.power.draw_footer(p, size, &theme, &mut footer_hits);
+        // Render context menu above Search/Home/Footer and below Power flyout.
+        h.home.draw_context_menu_if_open(p, size, &theme, &mut ctx_hits);
         // Render Power flyout last so it floats above all body content.
         h.power.draw_flyout(p, size, &theme, &mut power_hits);
     });
     if let Err(e) = res {
         log::debug(&format!("startmenu redraw failed: {e}"));
     }
+    h.active_scroll = active_scroll;
+    if h.active_scroll.is_none() {
+        h.scroll_hovered = false;
+    }
     let mut hits = Vec::with_capacity(
-        search_hits.len() + home_hits.len() + footer_hits.len() + power_hits.len(),
+        search_hits.len() + home_hits.len() + footer_hits.len() + ctx_hits.len() + power_hits.len(),
     );
     hits.extend(search_hits.into_iter().map(|s| {
         let kind = MenuHitKind::Search(s.kind);
@@ -233,6 +267,10 @@ fn redraw_host(h: &mut StartMenuHost) {
         let kind = MenuHitKind::Footer(s.kind);
         MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
     }));
+    hits.extend(ctx_hits.into_iter().map(|s| {
+        let kind = MenuHitKind::Home(s.kind);
+        MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
+    }));
     hits.extend(power_hits.into_iter().map(|s| {
         let kind = MenuHitKind::Power(s.kind);
         MenuHit { rect: s.rect, kind, hoverable: s.hoverable, radius: hover_radius(kind) }
@@ -241,10 +279,13 @@ fn redraw_host(h: &mut StartMenuHost) {
     sync_hover(h);
 }
 
-fn close_active(h: &mut StartMenuHost) -> bool {
+fn close_active(h: &mut StartMenuHost) -> (bool, bool) {
     if h.phase != WindowPhase::Open {
-        return false;
+        return (false, false);
     }
+    let had_drag = h.scroll_drag.take().is_some();
+    h.active_scroll = None;
+    h.scroll_hovered = false;
     h.search.on_close();
     h.home.on_close();
     h.power.on_close();
@@ -261,7 +302,7 @@ fn close_active(h: &mut StartMenuHost) -> bool {
         w.fade_out();
         w.arm_idle_rest();
     }
-    true
+    (true, had_drag)
 }
 
 /// Returns the active open generation if `hwnd` is the currently open Start Menu window.
@@ -299,7 +340,7 @@ fn run_launch_plan(plan: Option<search::LaunchPlan>, hwnd: HWND) {
             HOST.with_borrow_mut(|h| h.search.record_recent(kept));
         }
         close();
-    } else {
+    } else if !matches!(plan.action, search::LaunchAction::RunAsAdmin(_)) {
         HOST.with_borrow_mut(|h| {
             if h.search.is_searching() {
                 h.search.mark_failed(plan.index);
@@ -390,6 +431,9 @@ pub fn open(params: &OpenParams<'_>) -> bool {
         h.dev = Some(params.dev.clone());
         h.theme = params.theme.clone();
         h.hits.clear();
+        h.active_scroll = None;
+        h.scroll_drag = None;
+        h.scroll_hovered = false;
         h.half_char = None;
         h.tracking_leave = false;
         h.cursor_dip = None;
@@ -436,8 +480,11 @@ pub fn close() -> bool {
         return false;
     }
     BUSY.set(true);
-    let closed = HOST.with_borrow_mut(close_active);
+    let (closed, release) = HOST.with_borrow_mut(close_active);
     BUSY.set(false);
+    if release {
+        window::release_capture();
+    }
     closed
 }
 
@@ -483,7 +530,10 @@ pub fn shutdown() {
         return;
     }
     BUSY.set(true);
-    let win = HOST.with_borrow_mut(|h| {
+    let (win, release) = HOST.with_borrow_mut(|h| {
+        let release = h.scroll_drag.take().is_some();
+        h.active_scroll = None;
+        h.scroll_hovered = false;
         h.search.on_shutdown();
         h.home.on_shutdown();
         h.power.on_close();
@@ -494,9 +544,12 @@ pub fn shutdown() {
         h.cursor_dip = None;
         h.last_hover = None;
         h.dev = None;
-        h.window.take()
+        (h.window.take(), release)
     });
     BUSY.set(false);
+    if release {
+        window::release_capture();
+    }
     drop(win);
 }
 
@@ -521,7 +574,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
     match msg {
         WM_CLOSE => {
             BUSY.set(true);
-            let handled = HOST.with_borrow_mut(|h| {
+            let (handled, release) = HOST.with_borrow_mut(|h| {
                 let matches_gen = wp.0 == 0 || wp.0 == h.open_gen;
                 if matches_gen
                     && h.phase == WindowPhase::Open
@@ -529,10 +582,13 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 {
                     close_active(h)
                 } else {
-                    false
+                    (false, false)
                 }
             });
             BUSY.set(false);
+            if release {
+                window::release_capture();
+            }
             if handled { Some(LRESULT(0)) } else { None }
         }
         WM_TIMER if wp.0 == window::TIMER_FADE => {
@@ -643,6 +699,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                     let plan = HOST.with_borrow_mut(|h| {
                         if h.phase != WindowPhase::Open
                             || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                            || h.home.has_context_menu()
                         {
                             return None;
                         }
@@ -662,6 +719,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                             if h.power.on_key(vk) {
                                 redraw_host(h);
                             }
+                        } else if h.home.has_context_menu() {
+                            h.home.close_context_menu();
+                            redraw_host(h);
                         } else if h.search.on_key(vk) {
                             redraw_host(h);
                         }
@@ -718,14 +778,31 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             }
             HOST.with_borrow_mut(|h| {
                 h.cursor_dip = Some((dx, dy));
-                if h.power.is_open() {
-                    if h.power.on_hover(dx, dy) {
+                if let Some((target, info, grab_offset)) = h.scroll_drag {
+                    let next = view::scrollbar_drag_offset(&info, grab_offset, dy);
+                    if apply_scroll_offset(h, target, next) {
                         redraw_host(h);
                     }
-                } else if !h.search.is_searching() && h.home.on_hover(dx, dy) {
-                    redraw_host(h);
+                    return;
                 }
-                sync_hover(h);
+                let over_scroll = !h.power.is_open()
+                    && !h.home.has_context_menu()
+                    && h.active_scroll.is_some_and(|(_, _, r)| r.contains(dx, dy));
+                let scroll_changed = over_scroll != h.scroll_hovered;
+                h.scroll_hovered = over_scroll;
+                let mut need_redraw = scroll_changed;
+                if over_scroll {
+                    need_redraw |= h.home.on_mouse_leave();
+                } else if h.power.is_open() {
+                    need_redraw |= h.power.on_hover(dx, dy);
+                } else if !h.search.is_searching() {
+                    need_redraw |= h.home.on_hover(dx, dy);
+                }
+                if need_redraw {
+                    redraw_host(h);
+                } else {
+                    sync_hover(h);
+                }
             });
             Some(LRESULT(0))
         }
@@ -733,9 +810,10 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             HOST.with_borrow_mut(|h| {
                 h.tracking_leave = false;
                 h.cursor_dip = None;
+                let scroll_changed = h.scroll_drag.is_none() && std::mem::take(&mut h.scroll_hovered);
                 let power_changed = h.power.on_mouse_leave();
                 let home_changed = h.home.on_mouse_leave();
-                if power_changed || home_changed {
+                if scroll_changed || power_changed || home_changed {
                     redraw_host(h);
                 }
                 h.last_hover = None;
@@ -748,8 +826,35 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         }
         WM_LBUTTONDOWN => {
             let (dx, dy) = active_dip(hwnd, lp)?;
-            let hit = HOST.with_borrow_mut(|h| {
+            let started_drag = HOST.with_borrow_mut(|h| {
                 h.cursor_dip = Some((dx, dy));
+                if h.power.is_open() || h.home.has_context_menu() {
+                    return false;
+                }
+                let Some((target, info, grab_rect)) = h.active_scroll else {
+                    return false;
+                };
+                let Some(press) = view::scrollbar_press(&info, grab_rect, dx, dy) else {
+                    return false;
+                };
+                match press {
+                    view::ScrollPress::Thumb { grab_offset } => {
+                        h.scroll_drag = Some((target, info, grab_offset));
+                    }
+                    view::ScrollPress::Track { new_offset, grab_offset } => {
+                        apply_scroll_offset(h, target, new_offset);
+                        h.scroll_drag = Some((target, info, grab_offset));
+                    }
+                }
+                h.scroll_hovered = true;
+                redraw_host(h);
+                true
+            });
+            if started_drag {
+                window::set_capture(hwnd);
+                return Some(LRESULT(0));
+            }
+            let hit = HOST.with_borrow_mut(|h| {
                 h.hits.iter().rev().find(|hit| hit.rect.contains(dx, dy)).map(|hit| hit.kind)
             });
             let Some(kind) = hit else { return Some(LRESULT(0)) };
@@ -764,6 +869,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 }
                 MenuHitKind::Search(search::SearchHitKind::ClearSearch) => {
                     HOST.with_borrow_mut(|h| {
+                        h.home.close_context_menu();
                         h.search.clear_query();
                         redraw_host(h);
                     });
@@ -820,14 +926,20 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                     });
                 }
                 MenuHitKind::Home(view::HomeHitKind::ContextItem(action)) => {
-                    let plan = HOST.with_borrow_mut(|h| {
-                        let p = h.home.activate_context_item(action, &h.search);
-                        if p.is_none() {
+                    let outcome = HOST.with_borrow_mut(|h| {
+                        let out = h.home.activate_context_item(action, &h.search);
+                        if matches!(out, view::ContextOutcome::Redraw | view::ContextOutcome::ToggleTaskbarPin(_)) {
                             redraw_host(h);
                         }
-                        p
+                        out
                     });
-                    run_launch_plan(plan, hwnd);
+                    match outcome {
+                        view::ContextOutcome::None | view::ContextOutcome::Redraw => {}
+                        view::ContextOutcome::Launch(plan) => run_launch_plan(Some(plan), hwnd),
+                        view::ContextOutcome::ToggleTaskbarPin(entry) => {
+                            crate::taskbar::toggle_pin_entry(&entry);
+                        }
+                    }
                 }
                 MenuHitKind::Footer(power::FooterHitKind::OpenUserFolder) => {
                     HOST.with_borrow_mut(|h| {
@@ -872,25 +984,80 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             }
             Some(LRESULT(0))
         }
+        WM_LBUTTONUP => {
+            let had_drag = HOST.with_borrow_mut(|h| {
+                let had_drag = h.scroll_drag.take().is_some();
+                if had_drag {
+                    h.scroll_hovered = h.cursor_dip.is_some_and(|(dx, dy)| {
+                        h.active_scroll.is_some_and(|(_, _, r)| r.contains(dx, dy))
+                    });
+                    redraw_host(h);
+                }
+                had_drag
+            });
+            if had_drag {
+                window::release_capture();
+            }
+            Some(LRESULT(0))
+        }
+        WM_CAPTURECHANGED => {
+            HOST.with_borrow_mut(|h| {
+                if h.scroll_drag.take().is_some() {
+                    h.scroll_hovered = false;
+                    redraw_host(h);
+                }
+            });
+            Some(LRESULT(0))
+        }
         WM_RBUTTONDOWN => {
             let (dx, dy) = active_dip(hwnd, lp)?;
-            HOST.with_borrow_mut(|h| {
+            let raw = HOST.with_borrow_mut(|h| {
                 if h.phase != WindowPhase::Open
                     || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                    || h.scroll_drag.is_some()
                 {
-                    return;
+                    return None;
                 }
                 h.cursor_dip = Some((dx, dy));
-                if h.power.is_open() {
+                let power_was_open = h.power.is_open();
+                if power_was_open {
+                    let inside_power = h
+                        .window
+                        .as_ref()
+                        .is_some_and(|w| h.power.contains_flyout(w.size, dx, dy));
                     h.power.close();
+                    if inside_power {
+                        redraw_host(h);
+                        return None;
+                    }
+                }
+                let raw = if h.search.is_searching() {
+                    view::raw_search_context_hit((dx, dy), &h.search)
+                } else {
+                    h.home.hit_right_click((dx, dy), &h.search)
+                };
+                if raw.is_none() && (h.home.has_context_menu() || power_was_open) {
+                    h.home.close_context_menu();
                     redraw_host(h);
-                    return;
                 }
-                if h.search.is_searching() {
-                    return;
-                }
-                if h.home.open_context_menu_at((dx, dy), &h.search) {
-                    h.power.close();
+                raw
+            });
+            let Some(raw) = raw else { return Some(LRESULT(0)) };
+            // Resolve COM shell link target and Glass Dock pin state outside HOST borrows.
+            let program = match &raw.found.target {
+                Target::App(id) => view::resolve_app_program(id),
+                _ => None,
+            };
+            let target = view::build_context_target(raw.found, program, raw.pinned_pos);
+            let is_taskbar_pinned = target
+                .taskbar_entry
+                .as_deref()
+                .is_some_and(crate::taskbar::is_pinned_entry);
+            HOST.with_borrow_mut(|h| {
+                if h.phase == WindowPhase::Open
+                    && h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
+                {
+                    h.home.set_context_menu(raw.anchor, target, is_taskbar_pinned);
                     redraw_host(h);
                 }
             });
@@ -903,6 +1070,8 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 if h.phase != WindowPhase::Open
                     || !h.window.as_ref().is_some_and(|w| w.hwnd.0 as isize == key)
                     || h.power.is_open()
+                    || h.home.has_context_menu()
+                    || h.scroll_drag.is_some()
                 {
                     return;
                 }
@@ -1041,34 +1210,28 @@ mod tests {
         shot::take("startmenu", PANEL_W as u32, PANEL_H as u32, |p| {
             let mut apps = Vec::with_capacity(apps_spec.len());
             let mut pin_entries = Vec::with_capacity(apps_spec.len());
-            let mut icons = Vec::with_capacity(apps_spec.len());
+            let mut icons = Vec::with_capacity(apps_spec.len() + 4);
             for &(id, name, glyph, color) in apps_spec {
+                let pin_entry = pins::app_pin_entry(id);
                 apps.push(AppItem { name: name.into(), id: id.into() });
-                pin_entries.push(pins::app_pin_entry(id));
-                icons.push((id.into(), shot::app_icon(p, 64, glyph, color)));
+                pin_entries.push(pin_entry.clone());
+                icons.push((pin_entry, shot::app_icon(p, 64, glyph, color)));
             }
-            let recent = vec![
-                Found {
-                    name: "Quarterly Plan.docx".into(),
-                    detail: r"C:\Users\Demo\Documents".into(),
-                    target: Target::File(r"C:\Users\Demo\Documents\Quarterly Plan.docx".into()),
-                },
-                Found {
-                    name: "Design Spec.pdf".into(),
-                    detail: r"C:\Users\Demo\Documents".into(),
-                    target: Target::File(r"C:\Users\Demo\Documents\Design Spec.pdf".into()),
-                },
-                Found {
-                    name: "Budget 2026.xlsx".into(),
-                    detail: r"C:\Users\Demo\Documents".into(),
-                    target: Target::File(r"C:\Users\Demo\Documents\Budget 2026.xlsx".into()),
-                },
-                Found {
-                    name: "Release Notes.md".into(),
-                    detail: r"C:\Users\Demo\Documents".into(),
-                    target: Target::File(r"C:\Users\Demo\Documents\Release Notes.md".into()),
-                },
+            let recent_spec: &[(&str, &str, char, Rgba)] = &[
+                (r"C:\Users\Demo\Documents\Quarterly Plan.docx", "Quarterly Plan.docx", '\u{E8A5}', Rgba(0x25, 0x63, 0xEB, 0xFF)),
+                (r"C:\Users\Demo\Documents\Design Spec.pdf", "Design Spec.pdf", '\u{E7C3}', Rgba(0xDC, 0x26, 0x26, 0xFF)),
+                (r"C:\Users\Demo\Documents\Budget 2026.xlsx", "Budget 2026.xlsx", '\u{E9D9}', Rgba(0x05, 0x96, 0x69, 0xFF)),
+                (r"C:\Users\Demo\Documents\Release Notes.md", "Release Notes.md", '\u{E70B}', Rgba(0x7C, 0x3A, 0xED, 0xFF)),
             ];
+            let mut recent = Vec::with_capacity(recent_spec.len());
+            for &(path, name, glyph, color) in recent_spec {
+                recent.push(Found {
+                    name: name.into(),
+                    detail: r"C:\Users\Demo\Documents".into(),
+                    target: Target::File(path.into()),
+                });
+                icons.push((path.into(), shot::app_icon(p, 64, glyph, color)));
+            }
 
             let mut search_state = search::SearchState::new();
             search_state.seed_for_picture(apps, recent, icons);
@@ -1084,9 +1247,22 @@ mod tests {
 
             window::draw_shell_chrome(p, size, &theme);
             search_state.draw_bar(p, size, &mut search_hits);
-            home_state.draw(p, size, &mut search_state, &mut home_hits);
+            home_state.draw(p, size, &mut search_state, view::ScrollbarVisual::Idle, &mut home_hits);
             power_state.draw_footer(p, size, &theme, &mut footer_hits);
+            home_state.draw_context_menu_if_open(p, size, &theme, &mut home_hits);
             power_state.draw_flyout(p, size, &theme, &mut power_hits);
         });
+    }
+
+    #[test]
+    fn picture_icon_keys_match_resolve_pin_and_search_icon_of() {
+        use crate::search::AppItem;
+        let apps = vec![AppItem { name: "Browser".into(), id: "Demo.Browser".into() }];
+        let entry = pins::app_pin_entry("Demo.Browser");
+        let resolved = view::resolve_pin(&entry, &apps);
+        assert_eq!(resolved.icon_key, entry);
+
+        let path = r"C:\Users\Demo\Documents\Design Spec.pdf";
+        assert_eq!(crate::search::panel::icon_of(&Target::File(path.into())), Some(path.into()));
     }
 }

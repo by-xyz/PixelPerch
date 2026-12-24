@@ -7,7 +7,7 @@ use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongW, HWND_TOPMOST,
     IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
@@ -80,13 +80,22 @@ pub fn context_menu_fill(theme: &Theme) -> Rgba {
     }
 }
 
+/// Inset `1 DIP` inner glass rim rectangle and radius so all four edges stay crisp.
+pub fn shell_rim_rect(size: (f32, f32)) -> (RectF, f32) {
+    (
+        RectF { x: 0.5, y: 0.5, w: (size.0 - 1.0).max(0.0), h: (size.1 - 1.0).max(0.0) },
+        (PANEL_RADIUS - 0.5).max(0.0),
+    )
+}
+
 /// Draws the base Start Menu chrome (footer surface, top border, and glass rim).
 pub fn draw_shell_chrome(p: &mut Painter, size: (f32, f32), theme: &Theme) {
     let footer = footer_rect(size);
     p.round_rect(footer, 0.0, footer_fill_color(theme));
     let border = RectF { x: 0.0, y: footer.y, w: size.0, h: 1.0 };
     p.round_rect(border, 0.0, Rgba(theme.text.0, theme.text.1, theme.text.2, FOOTER_BORDER_ALPHA));
-    p.round_rect_stroke(RectF { x: 0.0, y: 0.0, w: size.0, h: size.1 }, PANEL_RADIUS, RIM_WIDTH, shell_rim_color(theme));
+    let (rim_rect, rim_radius) = shell_rim_rect(size);
+    p.round_rect_stroke(rim_rect, rim_radius, RIM_WIDTH, shell_rim_color(theme));
 }
 
 fn register_class() {
@@ -139,6 +148,20 @@ pub(crate) fn move_hwnd(hwnd: HWND, rect: RectI) {
 pub(crate) fn focus_hwnd(hwnd: HWND) {
     unsafe {
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Captures mouse input for `hwnd`. Call outside `HOST` borrows.
+pub(crate) fn set_capture(hwnd: HWND) {
+    unsafe {
+        SetCapture(hwnd);
+    }
+}
+
+/// Releases captured mouse input. Call outside `HOST` borrows.
+pub(crate) fn release_capture() {
+    unsafe {
+        let _ = ReleaseCapture();
     }
 }
 
@@ -453,5 +476,12 @@ mod tests {
         assert_eq!(needs_reposition(base, 1.0, resized, 1.0), (true, true));
 
         assert_eq!(needs_reposition(base, 1.0, base, 1.25), (true, true));
+    }
+
+    #[test]
+    fn shell_rim_rect_insets_stroke_by_half_dip() {
+        let (rect, radius) = shell_rim_rect((620.0, 672.0));
+        assert_eq!(rect, RectF { x: 0.5, y: 0.5, w: 619.0, h: 671.0 });
+        assert_eq!(radius, PANEL_RADIUS - 0.5);
     }
 }
