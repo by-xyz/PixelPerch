@@ -480,6 +480,16 @@ impl HomeView {
         self.mode
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_for_picture(&mut self, pins: Vec<String>, show_recent: bool) {
+        self.mode = HomeMode::Pinned;
+        self.pins = PinList::from_entries(&pins);
+        self.show_recent = show_recent;
+        self.pinned_scroll = 0.0;
+        self.all_apps_scroll = 0.0;
+        self.context_menu = None;
+    }
+
     pub fn set_mode(&mut self, mode: HomeMode) {
         if self.mode != mode {
             self.mode = mode;

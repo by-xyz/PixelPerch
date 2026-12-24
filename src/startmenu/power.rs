@@ -411,6 +411,16 @@ impl PowerMenuState {
         self.open
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_for_picture(&mut self, user_name: &str, open: bool) {
+        self.initials = user_initials(user_name);
+        self.user_name = user_name.to_string();
+        self.open = open;
+        self.armed = None;
+        self.hovered = None;
+        self.selected = None;
+    }
+
     #[allow(dead_code)]
     pub fn armed(&self) -> Option<PowerAction> {
         self.armed

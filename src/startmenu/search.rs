@@ -404,6 +404,23 @@ impl SearchState {
         self.icons.get(key)
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_for_picture(
+        &mut self,
+        apps: Vec<AppItem>,
+        recent: Vec<Found>,
+        icons: Vec<(String, ID2D1Bitmap1)>,
+    ) {
+        self.apps = apps;
+        self.apps_generation = self.apps_generation.wrapping_add(1);
+        for item in recent.into_iter().rev() {
+            self.recent.add(&item);
+        }
+        for (key, bmp) in icons {
+            self.icons.insert(key, bmp);
+        }
+    }
+
     /// Requests an icon into the shared cache if it has not been requested yet.
     pub fn request_icon(&mut self, key: &str, px: i32) {
         let Some(shell) = &self.shell else { return };

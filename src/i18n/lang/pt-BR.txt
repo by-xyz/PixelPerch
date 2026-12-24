@@ -789,3 +789,12 @@ Shut down	Desligar
 Confirm restart	Confirmar reinicialização
 Confirm shut down	Confirmar desligamento
 User	Usuário
+Center	Centro
+Centered on screen, or aligned with the start of the dock	Centralizado na tela ou alinhado ao início do dock
+Floating glass Start Menu from the dock's Start button	Menu Iniciar flutuante em vidro a partir do botão Iniciar do dock
+Open Start Menu with Windows key	Abrir o Menu Iniciar com a tecla Windows
+PixelPerch Start Menu	Menu Iniciar do PixelPerch
+Show recent items	Mostrar itens recentes
+Show recently opened apps and files below pinned apps	Mostrar apps e arquivos abertos recentemente abaixo dos apps fixados
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Um toque simples na tecla Windows abre o Menu Iniciar do PixelPerch; Win+E, Win+D e outros atalhos continuam funcionando
+Start Menu alignment	Alinhamento do Menu Iniciar

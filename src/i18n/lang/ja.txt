@@ -789,3 +789,12 @@ Shut down	シャットダウン
 Confirm restart	再起動を確認
 Confirm shut down	シャットダウンを確認
 User	ユーザー
+Center	中央
+Centered on screen, or aligned with the start of the dock	画面中央、またはドックの先頭に揃える
+Floating glass Start Menu from the dock's Start button	ドックのスタートボタンからフローティングガラスのスタートメニューを表示
+Open Start Menu with Windows key	Windows キーでスタートメニューを開く
+PixelPerch Start Menu	PixelPerch スタートメニュー
+Show recent items	最近の項目を表示
+Show recently opened apps and files below pinned apps	ピン留めされたアプリの下に最近開いたアプリとファイルを表示
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	Windows キーを単独で押すと PixelPerch スタートメニューを開きます。Win+E、Win+D などのショートカットは引き続き動作します
+Start Menu alignment	スタートメニューの配置

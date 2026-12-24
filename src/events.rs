@@ -44,6 +44,21 @@ pub const WM_APP_FRAME: u32 = WM_APP + 15;
 /// Drawing failed because the graphics device is gone (#189).
 pub const WM_APP_GPU_LOST: u32 = WM_APP + 16;
 
+/// Where a Start Menu toggle request originated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartMenuRequest {
+    /// Target monitor; `None` selects the cursor monitor (falling back to the island's monitor).
+    pub monitor: Option<crate::monitors::MonitorInfo>,
+    /// Glass Dock resting rectangle in physical pixels, if known.
+    pub dock: Option<crate::layout::RectI>,
+    /// Start button rectangle in screen physical pixels, if known.
+    pub anchor: Option<crate::layout::RectI>,
+    /// Dock edge; `None` falls back to `taskbar::start_anchor` or `Side::Bottom`.
+    pub side: Option<crate::taskbar::geometry::Side>,
+    /// When true, only close an open Start Menu without opening it.
+    pub close_only: bool,
+}
+
 #[derive(Debug)]
 pub enum AppEvent {
     ConfigChanged,
@@ -105,6 +120,8 @@ pub enum AppEvent {
     Search(crate::search::News),
     /// Found by the Start Menu's embedded search background threads.
     StartMenuSearch(crate::search::News),
+    /// Toggle or close the floating glass Start Menu on the UI thread.
+    ToggleStartMenu(StartMenuRequest),
     /// A file was loaded for the preview.
     Preview(crate::preview::News),
     /// For the Tools tab.

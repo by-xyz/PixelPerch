@@ -227,6 +227,8 @@ pub struct App {
     wifi: Option<WifiWatch>,
     /// Holds the volume keys so only the notch shows the volume popup.
     volume_keys: Option<VolumeKeys>,
+    /// Single-tap Windows key hook while `startmenu.enabled && startmenu.intercept_win_key`.
+    win_key_hook: Option<crate::startmenu::winkey::WinKeyHook>,
     /// Opened from elsewhere: give the pointer until this tick (ms) to arrive.
     held_until: Option<u64>,
     brightness: Option<windows::Win32::System::Power::HPOWERNOTIFY>,
@@ -559,6 +561,7 @@ impl App {
             bluetooth: None,
             wifi: None,
             volume_keys: None,
+            win_key_hook: None,
             held_until: None,
             brightness: None,
             brightness_primed: false,
@@ -651,6 +654,16 @@ impl App {
         } else {
             self.volume_keys = None;
         }
+        let want_win_key = self.cfg.current.startmenu.enabled && self.cfg.current.startmenu.intercept_win_key;
+        if want_win_key {
+            if self.win_key_hook.is_none() {
+                self.win_key_hook = crate::startmenu::winkey::WinKeyHook::start(self.tx.clone())
+                    .inspect_err(|e| log::debug(&format!("startmenu win-key hook failed: {e}")))
+                    .ok();
+            }
+        } else {
+            self.win_key_hook = None;
+        }
         self.update_volume_keys();
         self.update_daily();
         self.rest_later();
@@ -692,6 +705,40 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Toggles or closes PixelPerch's floating glass Start Menu.
+    fn toggle_startmenu(&mut self, req: crate::events::StartMenuRequest) {
+        if req.close_only {
+            crate::startmenu::close();
+            return;
+        }
+        let cfg = &self.cfg.current;
+        let monitor = req
+            .monitor
+            .or_else(monitors::cursor_monitor)
+            .unwrap_or_else(|| self.monitor.clone());
+        let (dock, anchor, side) = if let (Some(dock), Some(side)) = (req.dock, req.side) {
+            (Some(dock), req.anchor, side)
+        } else if let Some((dock, anchor, side)) = taskbar::start_anchor(monitor.rect) {
+            (Some(dock), anchor, side)
+        } else {
+            (None, None, taskbar::geometry::Side::Bottom)
+        };
+        let params = crate::startmenu::OpenParams {
+            dev: &self.dev,
+            theme: cfg.active_theme(),
+            cfg: &cfg.startmenu,
+            monitor: &monitor,
+            work_area: None,
+            dock,
+            anchor,
+            side,
+            pace: cfg.taskbar.speed.pace(),
+            tx: &self.tx,
+            new_window: &cfg.search.new_window,
+        };
+        crate::startmenu::toggle(&params);
     }
 
     fn toggle_island(&mut self) {
@@ -1634,6 +1681,7 @@ impl App {
             AppEvent::OpenControls => self.open_controls(),
             AppEvent::CloseIsland => self.collapse(),
             AppEvent::StartMenuSearch(news) => crate::startmenu::on_search_news(news, &self.dev),
+            AppEvent::ToggleStartMenu(req) => self.toggle_startmenu(req),
             AppEvent::Tool(n) => {
                 self.on_tool(&n);
                 self.route_to_panels(&AppEvent::Tool(n));
@@ -1807,6 +1855,15 @@ impl App {
             crate::settings::window::reread();
         }
         self.set_island_theme();
+        if !self.cfg.current.startmenu.enabled {
+            crate::startmenu::close();
+        } else {
+            crate::startmenu::set_theme(
+                &self.dev,
+                self.cfg.current.active_theme(),
+                self.cfg.current.taskbar.speed.pace(),
+            );
+        }
         crate::calendar::feeds::set_notes(self.cfg.current.calendar.notes);
         crate::music::session::set_player(&self.cfg.current.music.player);
         self.tray.set_visible(tray_visible(&self.cfg.current));
@@ -2185,6 +2242,11 @@ impl App {
             WM_SETTINGCHANGE => {
                 // Transparency effects switched on/off: glass or dense tint.
                 self.set_island_theme();
+                crate::startmenu::set_theme(
+                    &self.dev,
+                    self.cfg.current.active_theme(),
+                    self.cfg.current.taskbar.speed.pace(),
+                );
                 // The colours changed (the accent too): look again in a moment.
                 if colours_changed(lparam) {
                     if self.cfg.current.general.windows_accent {
@@ -2744,6 +2806,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.win_key_hook = None;
         taskbar::shutdown();
         crate::startmenu::shutdown();
         tools::convert::end();

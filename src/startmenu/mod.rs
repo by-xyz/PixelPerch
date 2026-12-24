@@ -6,6 +6,7 @@ pub mod power;
 pub mod search;
 pub mod view;
 pub mod window;
+pub mod winkey;
 
 use std::cell::{Cell, RefCell};
 
@@ -797,5 +798,88 @@ mod tests {
 
         let desktop = app(SCREEN, false, true, false, "Progman");
         assert!(!blocked_by_fullscreen(false, &[desktop, full], SCREEN));
+    }
+
+    #[test]
+    #[ignore = "a picture for the Start Menu"]
+    fn picture_startmenu() {
+        use crate::config::Rgba;
+        use crate::search::{AppItem, Found, Target};
+        use crate::ui::painter::shot;
+
+        let apps_spec: &[(&str, &str, char, Rgba)] = &[
+            ("Demo.Browser", "Browser", '\u{E774}', Rgba(0x2F, 0x7F, 0xEA, 0xFF)),
+            ("Demo.Mail", "Mail", '\u{E715}', Rgba(0x3B, 0x82, 0xF6, 0xFF)),
+            ("Demo.Terminal", "Terminal", '\u{E756}', Rgba(0x33, 0x41, 0x55, 0xFF)),
+            ("Demo.Notes", "Notes", '\u{E70B}', Rgba(0xE3, 0x9D, 0x12, 0xFF)),
+            ("Demo.Photos", "Photos", '\u{EB9F}', Rgba(0x13, 0xAF, 0xA8, 0xFF)),
+            ("Demo.Music", "Music", '\u{E8D6}', Rgba(0xF0, 0x48, 0x7F, 0xFF)),
+            ("Demo.Calendar", "Calendar", '\u{E787}', Rgba(0xE8, 0x45, 0x45, 0xFF)),
+            ("Demo.Files", "Files", '\u{E8B7}', Rgba(0xF5, 0x9E, 0x0B, 0xFF)),
+            ("Demo.Code", "Code", '\u{E943}', Rgba(0x0E, 0xA5, 0xE9, 0xFF)),
+            ("Demo.Clock", "Clock", '\u{E823}', Rgba(0x63, 0x66, 0xF1, 0xFF)),
+            ("Demo.Calc", "Calculator", '\u{E8EF}', Rgba(0x10, 0xB9, 0x81, 0xFF)),
+            ("Demo.Settings", "Settings", '\u{E713}', Rgba(0x64, 0x74, 0x8B, 0xFF)),
+        ];
+
+        let size = (PANEL_W, PANEL_H);
+        let theme = Theme {
+            tint: Rgba(0x1B, 0x19, 0x28, 0xD4),
+            text: Rgba(0xF5, 0xF6, 0xFA, 0xFF),
+            subtext: Rgba(0xA6, 0xAA, 0xC0, 0xFF),
+            accent: Rgba(0x3C, 0xE3, 0xEC, 0xFF),
+            ..Theme::default()
+        };
+
+        shot::take("startmenu", PANEL_W as u32, PANEL_H as u32, |p| {
+            let mut apps = Vec::with_capacity(apps_spec.len());
+            let mut pin_entries = Vec::with_capacity(apps_spec.len());
+            let mut icons = Vec::with_capacity(apps_spec.len());
+            for &(id, name, glyph, color) in apps_spec {
+                apps.push(AppItem { name: name.into(), id: id.into() });
+                pin_entries.push(pins::app_pin_entry(id));
+                icons.push((id.into(), shot::app_icon(p, 64, glyph, color)));
+            }
+            let recent = vec![
+                Found {
+                    name: "Quarterly Plan.docx".into(),
+                    detail: r"C:\Users\Demo\Documents".into(),
+                    target: Target::File(r"C:\Users\Demo\Documents\Quarterly Plan.docx".into()),
+                },
+                Found {
+                    name: "Design Spec.pdf".into(),
+                    detail: r"C:\Users\Demo\Documents".into(),
+                    target: Target::File(r"C:\Users\Demo\Documents\Design Spec.pdf".into()),
+                },
+                Found {
+                    name: "Budget 2026.xlsx".into(),
+                    detail: r"C:\Users\Demo\Documents".into(),
+                    target: Target::File(r"C:\Users\Demo\Documents\Budget 2026.xlsx".into()),
+                },
+                Found {
+                    name: "Release Notes.md".into(),
+                    detail: r"C:\Users\Demo\Documents".into(),
+                    target: Target::File(r"C:\Users\Demo\Documents\Release Notes.md".into()),
+                },
+            ];
+
+            let mut search_state = search::SearchState::new();
+            search_state.seed_for_picture(apps, recent, icons);
+            let mut home_state = view::HomeView::default();
+            home_state.seed_for_picture(pin_entries, true);
+            let mut power_state = power::PowerMenuState::default();
+            power_state.seed_for_picture("Alex Rivera", false);
+
+            let mut search_hits = Vec::new();
+            let mut home_hits = Vec::new();
+            let mut footer_hits = Vec::new();
+            let mut power_hits = Vec::new();
+
+            window::draw_shell_chrome(p, size, &theme);
+            search_state.draw_bar(p, size, &mut search_hits);
+            home_state.draw(p, size, &mut search_state, &mut home_hits);
+            power_state.draw_footer(p, size, &theme, &mut footer_hits);
+            power_state.draw_flyout(p, size, &theme, &mut power_hits);
+        });
     }
 }

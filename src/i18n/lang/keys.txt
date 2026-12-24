@@ -63,6 +63,8 @@ Can't be read
 Cancel
 Caps Lock
 Cast
+Center
+Centered on screen, or aligned with the start of the dock
 Centred
 Change
 Changing…
@@ -169,6 +171,7 @@ Find “Calendar Subscription URL” (or a project's “Project calendar feed”
 Fit
 Fitted to its apps, or along the whole edge like Windows' taskbar
 Floating
+Floating glass Start Menu from the dock's Start button
 Floating shape only
 Fog
 Folder
@@ -406,6 +409,7 @@ Open
 Open Google Calendar's settings with the button below.
 Open Outlook's shared calendar settings with the button below.
 Open PixelPerch when you sign in
+Open Start Menu with Windows key
 Open Todoist's integration settings with the button below.
 Open after hovering
 Open config file
@@ -441,6 +445,7 @@ Pinned
 Pinned items are always kept
 PixelPerch Settings
 PixelPerch Setup
+PixelPerch Start Menu
 PixelPerch is removed
 PixelPerch is running
 PixelPerch is still in use: {}
@@ -523,6 +528,8 @@ Show hidden icons
 Show it
 Show notch
 Show notifications
+Show recent items
+Show recently opened apps and files below pinned apps
 Show the current line on the closed island while playing
 Show tray icon
 Showers
@@ -533,6 +540,7 @@ Shrink to a thin line so it never covers tabs
 Shut down
 Side
 Sign-in options
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work
 Size
 Sleep
 Snow
@@ -547,6 +555,7 @@ Space
 Space between an island dock and the screen edge
 Speakers
 Start
+Start Menu alignment
 Start at the top and add below, or centred along the side
 Start button
 Start on the dock

@@ -1158,6 +1158,7 @@ impl Host {
             || self.peek.as_ref().is_some_and(|p| p.hwnd.0 as isize == h)
             || self.flyout.as_ref().is_some_and(|f| f.flyout.hwnd.0 as isize == h)
             || self.fading.iter().any(|f| f.hwnd.0 as isize == h)
+            || crate::startmenu::is_window(h)
     }
 }
 

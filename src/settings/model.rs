@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::config::{Backdrop, Rgba, BarApps, BatteryOpens, QuickButton, StartLogo, BarEdge, BarHide, BarMonitors, BarShape, BarSpeed, BarWidth, ClockDate, Config, Dodge, FollowMode, Idle, OpenOn, PANELS, Shape, SortBy, VerticalAlign, with_panel};
+use crate::config::{Backdrop, Rgba, BarApps, BatteryOpens, QuickButton, StartLogo, StartMenuAlign, BarEdge, BarHide, BarMonitors, BarShape, BarSpeed, BarWidth, ClockDate, Config, Dodge, FollowMode, Idle, OpenOn, PANELS, Shape, SortBy, VerticalAlign, with_panel};
 use crate::i18n::Lang;
 use crate::layout::{OPEN_WIDTH_MIN, SLIM_H_MAX, SLIM_H_MIN};
 use crate::panels::PanelId;
@@ -328,6 +328,34 @@ pub fn pages() -> Vec<Page> {
                     k!("Use PixelPerch's taskbar"),
                     k!("Hides Windows' taskbar while on. Right-click the dock for Show Windows taskbar."),
                     toggle("taskbar", "enabled", |c| c.taskbar.enabled),
+                ),
+                row(
+                    k!("PixelPerch Start Menu"),
+                    k!("Floating glass Start Menu from the dock's Start button"),
+                    toggle("startmenu", "enabled", |c| c.startmenu.enabled),
+                ).apart(),
+                row(
+                    k!("Open Start Menu with Windows key"),
+                    k!("Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work"),
+                    toggle("startmenu", "intercept_win_key", |c| c.startmenu.intercept_win_key),
+                ),
+                row(
+                    k!("Start Menu alignment"),
+                    k!("Centered on screen, or aligned with the start of the dock"),
+                    Control::Choice {
+                        table: "startmenu",
+                        key: "align",
+                        options: &[("center", k!("Center")), ("start", k!("Start"))],
+                        get: |c| match c.startmenu.align {
+                            StartMenuAlign::Center => "center",
+                            StartMenuAlign::Start => "start",
+                        },
+                    },
+                ),
+                row(
+                    k!("Show recent items"),
+                    k!("Show recently opened apps and files below pinned apps"),
+                    toggle("startmenu", "show_recent", |c| c.startmenu.show_recent),
                 ),
                 row(
                     k!("Shape"),
@@ -745,6 +773,35 @@ mod tests {
             keys,
             ["enabled", "shape", "width", "edge", "vertical_align", "autohide", "hide", "under", "monitors", "apps", "tray", "badges", "start_logo", "start", "search", "mic", "network", "net_speed", "sound", "language", "ime", "battery", "quick", "clock", "wheel_volume", "desktop", "desktop_line", "zoom", "speed", "height", "icons", "gap"]
         );
+    }
+
+    #[test]
+    fn startmenu_rows_edit_the_startmenu_section() {
+        let page = pages().into_iter().find(|p| p.title == "Taskbar").expect("Taskbar page");
+        let keys: Vec<&str> = page
+            .rows
+            .iter()
+            .filter_map(|r| match r.control {
+                Control::Toggle { table: "startmenu", key, .. }
+                | Control::Choice { table: "startmenu", key, .. } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, ["enabled", "intercept_win_key", "align", "show_recent"]);
+    }
+
+    #[test]
+    fn startmenu_settings_can_be_written_when_table_is_missing() {
+        let base = "theme = \"glass\"\n";
+        let text = set_value(base, "startmenu", "enabled", "false");
+        let text = set_value(&text, "startmenu", "intercept_win_key", "true");
+        let text = set_value(&text, "startmenu", "align", &toml_string("start"));
+        let text = set_value(&text, "startmenu", "show_recent", "false");
+        let parsed = crate::config::parse(&text).expect("valid config with appended [startmenu]");
+        assert!(!parsed.startmenu.enabled);
+        assert!(parsed.startmenu.intercept_win_key);
+        assert_eq!(parsed.startmenu.align, StartMenuAlign::Start);
+        assert!(!parsed.startmenu.show_recent);
     }
 
     #[test]

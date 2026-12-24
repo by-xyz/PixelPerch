@@ -789,3 +789,12 @@ Shut down	關機
 Confirm restart	確認重新啟動
 Confirm shut down	確認關機
 User	使用者
+Center	置中
+Centered on screen, or aligned with the start of the dock	在螢幕上置中，或與 Dock 起點對齊
+Floating glass Start Menu from the dock's Start button	從 Dock 的開始按鈕開啟浮動玻璃開始功能表
+Open Start Menu with Windows key	使用 Windows 鍵開啟開始功能表
+PixelPerch Start Menu	PixelPerch 開始功能表
+Show recent items	顯示最近項目
+Show recently opened apps and files below pinned apps	在釘選的應用程式下方顯示最近開啟的應用程式與檔案
+Single-tap Windows key opens PixelPerch Start Menu; Win+E, Win+D and other shortcuts still work	單按 Windows 鍵開啟 PixelPerch 開始功能表；Win+E、Win+D 等快速鍵仍可正常使用
+Start Menu alignment	開始功能表對齊方式
