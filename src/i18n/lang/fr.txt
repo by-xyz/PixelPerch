@@ -783,3 +783,9 @@ Pin	Épingler
 Pin to Start	Épingler au menu Démarrer
 Unpin	Désépingler
 Unpin from Start	Désépingler du menu Démarrer
+Lock	Verrouiller
+Sleep	Mettre en veille
+Shut down	Arrêter
+Confirm restart	Confirmer le redémarrage
+Confirm shut down	Confirmer l'arrêt
+User	Utilisateur

@@ -783,3 +783,9 @@ Pin	Fixar
 Pin to Start	Fixar em Iniciar
 Unpin	Desafixar
 Unpin from Start	Desafixar de Iniciar
+Lock	Bloquear
+Sleep	Suspender
+Shut down	Desligar
+Confirm restart	Confirmar reinicialização
+Confirm shut down	Confirmar desligamento
+User	Usuário

@@ -784,3 +784,9 @@ Pin	הצמד
 Pin to Start	הצמד להתחל
 Unpin	בטל הצמדה
 Unpin from Start	בטל הצמדה מהתחל
+Lock	נעל
+Sleep	שינה
+Shut down	כיבוי
+Confirm restart	אשר הפעלה מחדש
+Confirm shut down	אשר כיבוי
+User	משתמש

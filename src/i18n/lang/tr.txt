@@ -783,3 +783,9 @@ Pin	Sabitle
 Pin to Start	Başlat'a sabitle
 Unpin	Kaldır
 Unpin from Start	Başlat'tan kaldır
+Lock	Kilitle
+Sleep	Uyku
+Shut down	Bilgisayarı kapat
+Confirm restart	Yeniden başlatmayı onayla
+Confirm shut down	Kapatmayı onayla
+User	Kullanıcı

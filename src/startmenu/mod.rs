@@ -2,6 +2,7 @@
 
 pub mod layout;
 pub mod pins;
+pub mod power;
 pub mod search;
 pub mod view;
 pub mod window;
@@ -92,6 +93,8 @@ pub struct OpenParams<'a> {
 enum MenuHitKind {
     Search(search::SearchHitKind),
     Home(view::HomeHitKind),
+    Footer(power::FooterHitKind),
+    Power(power::PowerHitKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +114,7 @@ struct StartMenuHost {
     theme: Theme,
     search: search::SearchState,
     home: view::HomeView,
+    power: power::PowerMenuState,
     hits: Vec<MenuHit>,
     half_char: Option<u16>,
     tracking_leave: bool,
@@ -131,6 +135,8 @@ fn redraw_host(h: &mut StartMenuHost) {
     let theme = h.theme.clone();
     let mut search_hits = Vec::new();
     let mut home_hits = Vec::new();
+    let mut footer_hits = Vec::new();
+    let mut power_hits = Vec::new();
     let res = win.draw(dev, &h.text, &theme, |p| {
         window::draw_shell_chrome(p, size, &theme);
         h.search.draw_bar(p, size, &mut search_hits);
@@ -139,11 +145,16 @@ fn redraw_host(h: &mut StartMenuHost) {
         } else {
             h.home.draw(p, size, &mut h.search, &mut home_hits);
         }
+        h.power.draw_footer(p, size, &theme, &mut footer_hits);
+        // Render Power flyout last so it floats above all body content.
+        h.power.draw_flyout(p, size, &theme, &mut power_hits);
     });
     if let Err(e) = res {
         log::debug(&format!("startmenu redraw failed: {e}"));
     }
-    let mut hits = Vec::with_capacity(search_hits.len() + home_hits.len());
+    let mut hits = Vec::with_capacity(
+        search_hits.len() + home_hits.len() + footer_hits.len() + power_hits.len(),
+    );
     hits.extend(search_hits.into_iter().map(|s| MenuHit {
         rect: s.rect,
         kind: MenuHitKind::Search(s.kind),
@@ -154,6 +165,16 @@ fn redraw_host(h: &mut StartMenuHost) {
         kind: MenuHitKind::Home(s.kind),
         hoverable: s.hoverable,
     }));
+    hits.extend(footer_hits.into_iter().map(|s| MenuHit {
+        rect: s.rect,
+        kind: MenuHitKind::Footer(s.kind),
+        hoverable: s.hoverable,
+    }));
+    hits.extend(power_hits.into_iter().map(|s| MenuHit {
+        rect: s.rect,
+        kind: MenuHitKind::Power(s.kind),
+        hoverable: s.hoverable,
+    }));
     h.hits = hits;
 }
 
@@ -161,6 +182,7 @@ fn close_active(h: &mut StartMenuHost) -> bool {
     let Some(w) = h.active.take() else { return false };
     h.search.on_close();
     h.home.on_close();
+    h.power.on_close();
     h.hits.clear();
     h.half_char = None;
     h.tracking_leave = false;
@@ -169,6 +191,20 @@ fn close_active(h: &mut StartMenuHost) -> bool {
     w.fade_out();
     h.fading.push(w);
     true
+}
+
+fn run_power_dispatch(dispatch: power::PowerDispatch) {
+    // Execute Win32 power APIs outside any HOST RefCell borrow.
+    let mut exec = power::SystemPower;
+    match power::dispatch_power(dispatch, &mut exec) {
+        Ok(true) => {
+            close();
+        }
+        Ok(false) => {}
+        Err(e) => {
+            log::debug(&format!("startmenu power action failed: {e}"));
+        }
+    }
 }
 
 fn run_launch_plan(plan: Option<search::LaunchPlan>, hwnd: HWND) {
@@ -249,6 +285,7 @@ pub fn open(params: &OpenParams<'_>) -> bool {
         if let Some(old) = h.active.take() {
             h.search.on_close();
             h.home.on_close();
+            h.power.on_close();
             old.fade_out();
             h.fading.push(old);
         }
@@ -258,6 +295,7 @@ pub fn open(params: &OpenParams<'_>) -> bool {
         h.half_char = None;
         h.tracking_leave = false;
         h.home.on_open(params.cfg);
+        h.power.on_open();
         h.search.on_open(params.tx, params.new_window, hwnd);
         h.active = Some(win);
         redraw_host(h);
@@ -337,6 +375,7 @@ pub fn shutdown() {
     let (active, fading) = HOST.with_borrow_mut(|h| {
         h.search.on_close();
         h.home.on_close();
+        h.power.on_close();
         h.hits.clear();
         h.half_char = None;
         h.tracking_leave = false;
@@ -399,23 +438,33 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                         if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
                             return false;
                         }
-                        match view::decide_escape(h.search.is_searching(), h.home.has_context_menu(), h.home.mode()) {
-                            view::HomeEscape::ClearSearch => {
+                        match power::decide_menu_escape(
+                            h.power.is_open(),
+                            h.search.is_searching(),
+                            h.home.has_context_menu(),
+                            h.home.mode(),
+                        ) {
+                            power::MenuEscape::DismissPowerMenu => {
+                                h.power.close();
+                                redraw_host(h);
+                                false
+                            }
+                            power::MenuEscape::ClearSearch => {
                                 h.search.clear_query();
                                 redraw_host(h);
                                 false
                             }
-                            view::HomeEscape::DismissContextMenu => {
+                            power::MenuEscape::DismissContextMenu => {
                                 h.home.close_context_menu();
                                 redraw_host(h);
                                 false
                             }
-                            view::HomeEscape::BackToPinned => {
+                            power::MenuEscape::BackToPinned => {
                                 h.home.set_mode(view::HomeMode::Pinned);
                                 redraw_host(h);
                                 false
                             }
-                            view::HomeEscape::CloseMenu => true,
+                            power::MenuEscape::CloseMenu => true,
                         }
                     });
                     if close_menu {
@@ -424,6 +473,20 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                     Some(LRESULT(0))
                 }
                 VK_RETURN => {
+                    let power_dispatch = HOST.with_borrow_mut(|h| {
+                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || !h.power.is_open() {
+                            return None;
+                        }
+                        let d = h.power.activate_selected();
+                        if d.is_some() {
+                            redraw_host(h);
+                        }
+                        d
+                    });
+                    if let Some(d) = power_dispatch {
+                        run_power_dispatch(d);
+                        return Some(LRESULT(0));
+                    }
                     let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
                     let plan = HOST.with_borrow_mut(|h| {
                         if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
@@ -436,7 +499,14 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 }
                 VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
                     HOST.with_borrow_mut(|h| {
-                        if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_key(vk) {
+                        if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                            return;
+                        }
+                        if h.power.is_open() {
+                            if h.power.on_key(vk) {
+                                redraw_host(h);
+                            }
+                        } else if h.search.on_key(vk) {
                             redraw_host(h);
                         }
                     });
@@ -458,6 +528,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 if let Some(t) = text {
                     HOST.with_borrow_mut(|h| {
                         if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_paste(&t) {
+                            h.power.close();
                             h.home.close_context_menu();
                             redraw_host(h);
                         }
@@ -466,6 +537,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             } else {
                 HOST.with_borrow_mut(|h| {
                     if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_char(c) {
+                        h.power.close();
                         h.home.close_context_menu();
                         redraw_host(h);
                     }
@@ -481,7 +553,11 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 HOST.with_borrow_mut(|h| h.tracking_leave = true);
             }
             HOST.with_borrow_mut(|h| {
-                if !h.search.is_searching() && h.home.on_hover(dx, dy) {
+                if h.power.is_open() {
+                    if h.power.on_hover(dx, dy) {
+                        redraw_host(h);
+                    }
+                } else if !h.search.is_searching() && h.home.on_hover(dx, dy) {
                     redraw_host(h);
                 }
                 let hover = h
@@ -501,7 +577,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_MOUSELEAVE => {
             HOST.with_borrow_mut(|h| {
                 h.tracking_leave = false;
-                if h.home.on_mouse_leave() {
+                let power_changed = h.power.on_mouse_leave();
+                let home_changed = h.home.on_mouse_leave();
+                if power_changed || home_changed {
                     redraw_host(h);
                 }
                 let theme = h.theme.clone();
@@ -593,16 +671,65 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                     });
                     run_launch_plan(plan, hwnd);
                 }
+                MenuHitKind::Footer(power::FooterHitKind::OpenUserFolder) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.power.close();
+                        h.home.close_context_menu();
+                    });
+                    if power::open_user_folder() {
+                        close();
+                    }
+                }
+                MenuHitKind::Footer(power::FooterHitKind::OpenSettings) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.power.close();
+                        h.home.close_context_menu();
+                    });
+                    if power::open_settings() {
+                        close();
+                    }
+                }
+                MenuHitKind::Footer(power::FooterHitKind::TogglePowerMenu) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.home.close_context_menu();
+                        h.power.toggle();
+                        redraw_host(h);
+                    });
+                }
+                MenuHitKind::Power(power::PowerHitKind::Dismiss) => {
+                    HOST.with_borrow_mut(|h| {
+                        if h.power.close() {
+                            redraw_host(h);
+                        }
+                    });
+                }
+                MenuHitKind::Power(power::PowerHitKind::Action(action)) => {
+                    let dispatch = HOST.with_borrow_mut(|h| {
+                        let d = h.power.click_action(action);
+                        redraw_host(h);
+                        d
+                    });
+                    run_power_dispatch(dispatch);
+                }
             }
             Some(LRESULT(0))
         }
         WM_RBUTTONDOWN => {
             let (dx, dy) = active_dip(hwnd, lp)?;
             HOST.with_borrow_mut(|h| {
-                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || h.search.is_searching() {
+                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                    return;
+                }
+                if h.power.is_open() {
+                    h.power.close();
+                    redraw_host(h);
+                    return;
+                }
+                if h.search.is_searching() {
                     return;
                 }
                 if h.home.open_context_menu_at((dx, dy), &h.search) {
+                    h.power.close();
                     redraw_host(h);
                 }
             });
@@ -612,7 +739,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
             HOST.with_borrow_mut(|h| {
-                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || h.power.is_open() {
                     return;
                 }
                 let changed = if h.search.is_searching() {

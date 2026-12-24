@@ -100,6 +100,8 @@ Cloudy
 Color filters
 Colors
 Colours of the island
+Confirm restart
+Confirm shut down
 Connect
 Connected
 Connected, secured
@@ -272,6 +274,7 @@ Loading apps…
 Loading controls…
 Local Security Policy
 Location
+Lock
 Lock screen
 Look for updates
 Looking for apps on this PC…
@@ -527,9 +530,11 @@ Shown beside the time; Windows means your short date
 Shown when you have more than one; a click switches
 Shows when it's muted or in use; a click opens its settings
 Shrink to a thin line so it never covers tabs
+Shut down
 Side
 Sign-in options
 Size
+Sleep
 Snow
 Solid when closed
 Some files are still in use: {}
@@ -661,6 +666,7 @@ Updated
 Updates
 Updates come from the Microsoft Store
 Use PixelPerch's taskbar
+User
 VPN
 Version {}
 Violet

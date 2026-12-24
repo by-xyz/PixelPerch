@@ -783,3 +783,9 @@ Pin	Ghim
 Pin to Start	Ghim vào Start
 Unpin	Bỏ ghim
 Unpin from Start	Bỏ ghim khỏi Start
+Lock	Khóa
+Sleep	Ngủ
+Shut down	Tắt máy
+Confirm restart	Xác nhận khởi động lại
+Confirm shut down	Xác nhận tắt máy
+User	Người dùng

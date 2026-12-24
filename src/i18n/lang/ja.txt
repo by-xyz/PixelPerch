@@ -783,3 +783,9 @@ Pin	ピン留め
 Pin to Start	スタートにピン留め
 Unpin	解除
 Unpin from Start	スタートからピン留めを外す
+Lock	ロック
+Sleep	スリープ
+Shut down	シャットダウン
+Confirm restart	再起動を確認
+Confirm shut down	シャットダウンを確認
+User	ユーザー

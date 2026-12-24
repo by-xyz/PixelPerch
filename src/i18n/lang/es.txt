@@ -783,3 +783,9 @@ Pin	Fijar
 Pin to Start	Fijar a Inicio
 Unpin	Desfijar
 Unpin from Start	Desfijar de Inicio
+Lock	Bloquear
+Sleep	Suspender
+Shut down	Apagar
+Confirm restart	Confirmar reinicio
+Confirm shut down	Confirmar apagado
+User	Usuario
