@@ -774,3 +774,12 @@ Search apps, files, settings...	Tìm kiếm ứng dụng, tệp, cài đặt...
 Best match	Kết quả phù hợp nhất
 Settings & Windows tools	Cài đặt và công cụ Windows
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Di chuyển · Enter Mở · Ctrl+Enter Hiện thư mục · Esc Xóa
+Back	Quay lại
+Loading apps…	Đang tải ứng dụng…
+No pinned apps yet	Chưa có ứng dụng nào được ghim
+No recent items	Không có mục gần đây
+Open file location	Mở vị trí tệp
+Pin	Ghim
+Pin to Start	Ghim vào Start
+Unpin	Bỏ ghim
+Unpin from Start	Bỏ ghim khỏi Start

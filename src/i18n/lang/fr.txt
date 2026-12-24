@@ -774,3 +774,12 @@ Search apps, files, settings...	Rechercher des applications, fichiers, paramètr
 Best match	Meilleur résultat
 Settings & Windows tools	Paramètres et outils Windows
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Naviguer · Enter Ouvrir · Ctrl+Enter Afficher le dossier · Esc Effacer
+Back	Retour
+Loading apps…	Chargement des applications…
+No pinned apps yet	Aucune application épinglée
+No recent items	Aucun élément récent
+Open file location	Ouvrir l'emplacement du fichier
+Pin	Épingler
+Pin to Start	Épingler au menu Démarrer
+Unpin	Désépingler
+Unpin from Start	Désépingler du menu Démarrer

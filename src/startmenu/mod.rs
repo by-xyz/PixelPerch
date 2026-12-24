@@ -3,6 +3,7 @@
 pub mod layout;
 pub mod pins;
 pub mod search;
+pub mod view;
 pub mod window;
 
 use std::cell::{Cell, RefCell};
@@ -13,12 +14,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    KillTimer, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSCHAR, WM_TIMER,
+    KillTimer, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_TIMER,
 };
 
 use crate::config::{StartMenuCfg, Theme};
 use crate::events::EventSender;
-use crate::layout::RectI;
+use crate::layout::{RectF, RectI};
 use crate::log;
 use crate::monitors::{self, MonitorInfo};
 use crate::render::device::RenderDevice;
@@ -86,6 +88,19 @@ pub struct OpenParams<'a> {
     pub new_window: &'a [String],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuHitKind {
+    Search(search::SearchHitKind),
+    Home(view::HomeHitKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MenuHit {
+    rect: RectF,
+    kind: MenuHitKind,
+    hoverable: bool,
+}
+
 #[derive(Default)]
 struct StartMenuHost {
     active: Option<StartMenuWindow>,
@@ -95,7 +110,8 @@ struct StartMenuHost {
     dev: Option<RenderDevice>,
     theme: Theme,
     search: search::SearchState,
-    hits: Vec<search::SearchHit>,
+    home: view::HomeView,
+    hits: Vec<MenuHit>,
     half_char: Option<u16>,
     tracking_leave: bool,
 }
@@ -113,20 +129,38 @@ fn redraw_host(h: &mut StartMenuHost) {
     let (Some(win), Some(dev)) = (h.active.as_ref(), h.dev.as_ref()) else { return };
     let size = win.size;
     let theme = h.theme.clone();
-    let mut hits = Vec::new();
+    let mut search_hits = Vec::new();
+    let mut home_hits = Vec::new();
     let res = win.draw(dev, &h.text, &theme, |p| {
         window::draw_shell_chrome(p, size, &theme);
-        h.search.draw(p, size, &mut hits);
+        h.search.draw_bar(p, size, &mut search_hits);
+        if h.search.is_searching() {
+            h.search.draw_results(p, size, &mut search_hits);
+        } else {
+            h.home.draw(p, size, &mut h.search, &mut home_hits);
+        }
     });
     if let Err(e) = res {
         log::debug(&format!("startmenu redraw failed: {e}"));
     }
+    let mut hits = Vec::with_capacity(search_hits.len() + home_hits.len());
+    hits.extend(search_hits.into_iter().map(|s| MenuHit {
+        rect: s.rect,
+        kind: MenuHitKind::Search(s.kind),
+        hoverable: s.hoverable,
+    }));
+    hits.extend(home_hits.into_iter().map(|s| MenuHit {
+        rect: s.rect,
+        kind: MenuHitKind::Home(s.kind),
+        hoverable: s.hoverable,
+    }));
     h.hits = hits;
 }
 
 fn close_active(h: &mut StartMenuHost) -> bool {
     let Some(w) = h.active.take() else { return false };
     h.search.on_close();
+    h.home.on_close();
     h.hits.clear();
     h.half_char = None;
     h.tracking_leave = false;
@@ -152,7 +186,9 @@ fn run_launch_plan(plan: Option<search::LaunchPlan>, hwnd: HWND) {
         close();
     } else {
         HOST.with_borrow_mut(|h| {
-            h.search.mark_failed(plan.index);
+            if h.search.is_searching() {
+                h.search.mark_failed(plan.index);
+            }
             redraw_host(h);
         });
     }
@@ -212,6 +248,7 @@ pub fn open(params: &OpenParams<'_>) -> bool {
     HOST.with_borrow_mut(|h| {
         if let Some(old) = h.active.take() {
             h.search.on_close();
+            h.home.on_close();
             old.fade_out();
             h.fading.push(old);
         }
@@ -220,6 +257,7 @@ pub fn open(params: &OpenParams<'_>) -> bool {
         h.hits.clear();
         h.half_char = None;
         h.tracking_leave = false;
+        h.home.on_open(params.cfg);
         h.search.on_open(params.tx, params.new_window, hwnd);
         h.active = Some(win);
         redraw_host(h);
@@ -298,6 +336,7 @@ pub fn shutdown() {
     BUSY.set(true);
     let (active, fading) = HOST.with_borrow_mut(|h| {
         h.search.on_close();
+        h.home.on_close();
         h.hits.clear();
         h.half_char = None;
         h.tracking_leave = false;
@@ -360,12 +399,23 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                         if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
                             return false;
                         }
-                        match h.search.on_escape() {
-                            search::EscapeOutcome::Cleared => {
+                        match view::decide_escape(h.search.is_searching(), h.home.has_context_menu(), h.home.mode()) {
+                            view::HomeEscape::ClearSearch => {
+                                h.search.clear_query();
                                 redraw_host(h);
                                 false
                             }
-                            search::EscapeOutcome::Close => true,
+                            view::HomeEscape::DismissContextMenu => {
+                                h.home.close_context_menu();
+                                redraw_host(h);
+                                false
+                            }
+                            view::HomeEscape::BackToPinned => {
+                                h.home.set_mode(view::HomeMode::Pinned);
+                                redraw_host(h);
+                                false
+                            }
+                            view::HomeEscape::CloseMenu => true,
                         }
                     });
                     if close_menu {
@@ -408,6 +458,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 if let Some(t) = text {
                     HOST.with_borrow_mut(|h| {
                         if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_paste(&t) {
+                            h.home.close_context_menu();
                             redraw_host(h);
                         }
                     });
@@ -415,6 +466,7 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             } else {
                 HOST.with_borrow_mut(|h| {
                     if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_char(c) {
+                        h.home.close_context_menu();
                         redraw_host(h);
                     }
                 });
@@ -429,6 +481,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
                 HOST.with_borrow_mut(|h| h.tracking_leave = true);
             }
             HOST.with_borrow_mut(|h| {
+                if !h.search.is_searching() && h.home.on_hover(dx, dy) {
+                    redraw_host(h);
+                }
                 let hover = h
                     .hits
                     .iter()
@@ -446,6 +501,9 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
         WM_MOUSELEAVE => {
             HOST.with_borrow_mut(|h| {
                 h.tracking_leave = false;
+                if h.home.on_mouse_leave() {
+                    redraw_host(h);
+                }
                 let theme = h.theme.clone();
                 if let Some(w) = h.active.as_mut().filter(|w| w.hwnd.0 as isize == key) {
                     w.show_hover(None, &theme);
@@ -460,34 +518,109 @@ pub(crate) fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRES
             });
             let Some(kind) = hit else { return Some(LRESULT(0)) };
             match kind {
-                search::SearchHitKind::SearchBar => {
+                MenuHitKind::Search(search::SearchHitKind::SearchBar) => {
                     HOST.with_borrow_mut(|h| {
+                        h.home.close_context_menu();
                         h.search.attach_focus(hwnd);
                         redraw_host(h);
                     });
                     window::focus_hwnd(hwnd);
                 }
-                search::SearchHitKind::ClearSearch => {
+                MenuHitKind::Search(search::SearchHitKind::ClearSearch) => {
                     HOST.with_borrow_mut(|h| {
                         h.search.clear_query();
                         redraw_host(h);
                     });
                 }
-                search::SearchHitKind::ResultOpen(i) => {
+                MenuHitKind::Search(search::SearchHitKind::ResultOpen(i)) => {
                     let plan = HOST.with_borrow_mut(|h| h.search.plan_launch(i, false, false));
                     run_launch_plan(plan, hwnd);
                 }
-                search::SearchHitKind::ResultShow(i) => {
+                MenuHitKind::Search(search::SearchHitKind::ResultShow(i)) => {
                     let plan = HOST.with_borrow_mut(|h| h.search.plan_launch(i, true, false));
+                    run_launch_plan(plan, hwnd);
+                }
+                MenuHitKind::Home(view::HomeHitKind::ShowAllApps) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.home.set_mode(view::HomeMode::AllApps);
+                        redraw_host(h);
+                    });
+                }
+                MenuHitKind::Home(view::HomeHitKind::ShowPinned) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.home.set_mode(view::HomeMode::Pinned);
+                        redraw_host(h);
+                    });
+                }
+                MenuHitKind::Home(view::HomeHitKind::ClearRecent) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.search.clear_recent();
+                        redraw_host(h);
+                    });
+                }
+                MenuHitKind::Home(view::HomeHitKind::LaunchPinned(i)) => {
+                    let plan = HOST.with_borrow(|h| h.home.plan_pinned_launch(i, &h.search));
+                    run_launch_plan(plan, hwnd);
+                }
+                MenuHitKind::Home(view::HomeHitKind::LaunchRecent(i)) => {
+                    let plan = HOST.with_borrow(|h| h.home.plan_recent_launch(i, &h.search));
+                    run_launch_plan(plan, hwnd);
+                }
+                MenuHitKind::Home(view::HomeHitKind::LaunchAllApp(i)) => {
+                    let plan = HOST.with_borrow(|h| h.home.plan_all_app_launch(i, &h.search));
+                    run_launch_plan(plan, hwnd);
+                }
+                MenuHitKind::Home(view::HomeHitKind::TogglePinAllApp(i)) => {
+                    HOST.with_borrow_mut(|h| {
+                        if h.home.toggle_pin_all_app(i) {
+                            redraw_host(h);
+                        }
+                    });
+                }
+                MenuHitKind::Home(view::HomeHitKind::DismissContextMenu) => {
+                    HOST.with_borrow_mut(|h| {
+                        h.home.close_context_menu();
+                        redraw_host(h);
+                    });
+                }
+                MenuHitKind::Home(view::HomeHitKind::ContextItem(action)) => {
+                    let plan = HOST.with_borrow_mut(|h| {
+                        let p = h.home.activate_context_item(action, &h.search);
+                        if p.is_none() {
+                            redraw_host(h);
+                        }
+                        p
+                    });
                     run_launch_plan(plan, hwnd);
                 }
             }
             Some(LRESULT(0))
         }
+        WM_RBUTTONDOWN => {
+            let (dx, dy) = active_dip(hwnd, lp)?;
+            HOST.with_borrow_mut(|h| {
+                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) || h.search.is_searching() {
+                    return;
+                }
+                if h.home.open_context_menu_at((dx, dy), &h.search) {
+                    redraw_host(h);
+                }
+            });
+            Some(LRESULT(0))
+        }
+        WM_RBUTTONUP => Some(LRESULT(0)),
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
             HOST.with_borrow_mut(|h| {
-                if h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) && h.search.on_wheel(delta) {
+                if !h.active.as_ref().is_some_and(|w| w.hwnd.0 as isize == key) {
+                    return;
+                }
+                let changed = if h.search.is_searching() {
+                    h.search.on_wheel(delta)
+                } else {
+                    h.home.on_wheel(delta)
+                };
+                if changed {
                     redraw_host(h);
                 }
             });

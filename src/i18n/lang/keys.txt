@@ -38,6 +38,7 @@ Assistants
 Auto
 Auto-hide
 Automatic
+Back
 Background
 Backup
 Battery opens
@@ -267,6 +268,7 @@ Light
 Line on Show desktop
 Links
 Live captions
+Loading apps…
 Loading controls…
 Local Security Policy
 Location
@@ -340,7 +342,9 @@ No more fit
 No networks found
 No output device
 No paired devices
+No pinned apps yet
 No place by that name
+No recent items
 No screenshot
 No sound device
 No wireless displays found
@@ -404,6 +408,7 @@ Open after hovering
 Open config file
 Open corners
 Open data folder
+Open file location
 Open height
 Open island
 Open island key
@@ -426,6 +431,8 @@ Paused
 Permission wasn't given
 Photos
 Pick an area or a window, from any app
+Pin
+Pin to Start
 Pin to taskbar
 Pinned
 Pinned items are always kept
@@ -641,6 +648,8 @@ Typing
 Under the record: the apps' icons, without their names
 Under “Publish a calendar”, pick a calendar and “Can view all details”, then Publish.
 Unknown title
+Unpin
+Unpin from Start
 Unpin from taskbar
 Unread badges
 Until {}

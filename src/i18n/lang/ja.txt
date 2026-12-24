@@ -774,3 +774,12 @@ Search apps, files, settings...	アプリ、ファイル、設定を検索...
 Best match	最も一致する項目
 Settings & Windows tools	設定と Windows ツール
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ 移動 · Enter 開く · Ctrl+Enter フォルダーを表示 · Esc クリア
+Back	戻る
+Loading apps…	アプリを読み込み中…
+No pinned apps yet	ピン留めされたアプリはありません
+No recent items	最近の項目はありません
+Open file location	ファイルの場所を開く
+Pin	ピン留め
+Pin to Start	スタートにピン留め
+Unpin	解除
+Unpin from Start	スタートからピン留めを外す

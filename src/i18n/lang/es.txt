@@ -774,3 +774,12 @@ Search apps, files, settings...	Buscar aplicaciones, archivos, configuración...
 Best match	Mejor coincidencia
 Settings & Windows tools	Configuración y herramientas de Windows
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Navegar · Enter Abrir · Ctrl+Enter Mostrar carpeta · Esc Borrar
+Back	Atrás
+Loading apps…	Cargando aplicaciones…
+No pinned apps yet	Aún no hay aplicaciones fijadas
+No recent items	No hay elementos recientes
+Open file location	Abrir la ubicación del archivo
+Pin	Fijar
+Pin to Start	Fijar a Inicio
+Unpin	Desfijar
+Unpin from Start	Desfijar de Inicio

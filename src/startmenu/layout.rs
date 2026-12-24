@@ -194,6 +194,103 @@ pub fn search_body_rect(size_dip: (f32, f32), showing_results: bool) -> RectF {
     }
 }
 
+/// Home view layout constants (`docs/design/STARTMENU_SPEC.md`, `01-Home` & `02-All-Apps-Power`).
+pub const HOME_HEADER_TOP: f32 = 84.0;
+pub const HOME_HEADER_H: f32 = 28.0;
+pub const HOME_VIEWPORT_TOP: f32 = 122.0;
+pub const HOME_BOTTOM_PAD: f32 = 16.0;
+pub const PIN_COLS: usize = 6;
+pub const PIN_CELL_W: f32 = 94.0;
+pub const PIN_CELL_H: f32 = 84.0;
+pub const PIN_VISIBLE_ROWS: usize = 3;
+pub const RECENT_HEADER_H: f32 = 26.0;
+pub const RECENT_HEADER_GAP: f32 = 8.0;
+pub const RECENT_CARD_H: f32 = 54.0;
+pub const RECENT_COLS: usize = 2;
+pub const RECENT_ROWS: usize = 2;
+pub const RECENT_COL_GAP: f32 = 12.0;
+pub const RECENT_ROW_GAP: f32 = 10.0;
+const DIVIDER_GAP: f32 = 12.0;
+
+/// Computed layout rectangles for the `01-Home` Pinned + Recent view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinnedHomeLayout {
+    pub header: RectF,
+    pub grid: RectF,
+    pub divider_y: Option<f32>,
+    pub recent_header: Option<RectF>,
+    pub recent_grid: Option<RectF>,
+}
+
+/// Header strip rectangle for `"Pinned"` / `"All apps"` views in DIPs.
+pub fn home_header_rect(size_dip: (f32, f32)) -> RectF {
+    RectF {
+        x: CONTENT_PAD_X,
+        y: HOME_HEADER_TOP,
+        w: (size_dip.0 - 2.0 * CONTENT_PAD_X).max(0.0),
+        h: HOME_HEADER_H,
+    }
+}
+
+/// Scrollable viewport rectangle for the `02-All-Apps-Power` list in DIPs.
+pub fn all_apps_viewport_rect(size_dip: (f32, f32)) -> RectF {
+    let bottom = (footer_rect(size_dip).y - HOME_BOTTOM_PAD).max(HOME_VIEWPORT_TOP);
+    RectF {
+        x: CONTENT_PAD_X,
+        y: HOME_VIEWPORT_TOP,
+        w: (size_dip.0 - 2.0 * CONTENT_PAD_X).max(0.0),
+        h: (bottom - HOME_VIEWPORT_TOP).max(0.0),
+    }
+}
+
+/// Computes the `01-Home` Pinned grid and optional Recent section rectangles in DIPs.
+pub fn pinned_home_layout(size_dip: (f32, f32), show_recent: bool) -> PinnedHomeLayout {
+    let header = home_header_rect(size_dip);
+    let content_w = (size_dip.0 - 2.0 * CONTENT_PAD_X).max(0.0);
+    let bottom = (footer_rect(size_dip).y - HOME_BOTTOM_PAD).max(HOME_VIEWPORT_TOP);
+    let available = (bottom - HOME_VIEWPORT_TOP).max(0.0);
+
+    let recent_cards_h = RECENT_ROWS as f32 * RECENT_CARD_H + (RECENT_ROWS - 1) as f32 * RECENT_ROW_GAP;
+    let recent_total_h = RECENT_HEADER_H + RECENT_HEADER_GAP + recent_cards_h;
+    let divider_total_h = DIVIDER_GAP + 1.0 + DIVIDER_GAP;
+
+    if !show_recent || available <= recent_total_h + divider_total_h + 1.0 {
+        return PinnedHomeLayout {
+            header,
+            grid: RectF { x: CONTENT_PAD_X, y: HOME_VIEWPORT_TOP, w: content_w, h: available },
+            divider_y: None,
+            recent_header: None,
+            recent_grid: None,
+        };
+    }
+
+    let grid_h = (available - recent_total_h - divider_total_h)
+        .min(PIN_VISIBLE_ROWS as f32 * PIN_CELL_H)
+        .max(PIN_CELL_H.min(available));
+    let grid = RectF { x: CONTENT_PAD_X, y: HOME_VIEWPORT_TOP, w: content_w, h: grid_h };
+    let divider_y = grid.y + grid.h + DIVIDER_GAP;
+    let recent_header = RectF {
+        x: CONTENT_PAD_X,
+        y: divider_y + 1.0 + DIVIDER_GAP,
+        w: content_w,
+        h: RECENT_HEADER_H,
+    };
+    let recent_grid = RectF {
+        x: CONTENT_PAD_X,
+        y: recent_header.y + recent_header.h + RECENT_HEADER_GAP,
+        w: content_w,
+        h: recent_cards_h,
+    };
+
+    PinnedHomeLayout {
+        header,
+        grid,
+        divider_y: Some(divider_y),
+        recent_header: Some(recent_header),
+        recent_grid: Some(recent_grid),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +446,33 @@ mod tests {
         assert_eq!(small_hints, RectF { x: 28.0, y: 394.0, w: 564.0, h: 30.0 });
         let small_body = search_body_rect((620.0, 480.0), true);
         assert_eq!(small_body, RectF { x: 20.0, y: 76.0, w: 580.0, h: 318.0 });
+    }
+
+    #[test]
+    fn home_and_all_apps_layout_match_spec_and_clamp() {
+        let header = home_header_rect((620.0, 672.0));
+        assert_eq!(header, RectF { x: 28.0, y: 84.0, w: 564.0, h: 28.0 });
+
+        let all_apps = all_apps_viewport_rect((620.0, 672.0));
+        assert_eq!(all_apps, RectF { x: 28.0, y: 122.0, w: 564.0, h: 478.0 });
+
+        let with_recent = pinned_home_layout((620.0, 672.0), true);
+        assert_eq!(with_recent.grid, RectF { x: 28.0, y: 122.0, w: 564.0, h: 252.0 });
+        assert_eq!(with_recent.divider_y, Some(386.0));
+        assert_eq!(with_recent.recent_header, Some(RectF { x: 28.0, y: 399.0, w: 564.0, h: 26.0 }));
+        let rg = with_recent.recent_grid.unwrap();
+        assert_eq!(rg, RectF { x: 28.0, y: 433.0, w: 564.0, h: 118.0 });
+        assert!(rg.y + rg.h <= footer_rect((620.0, 672.0)).y);
+
+        let no_recent = pinned_home_layout((620.0, 672.0), false);
+        assert_eq!(no_recent.grid.h, 478.0);
+        assert!(no_recent.divider_y.is_none());
+        assert!(no_recent.recent_header.is_none());
+        assert!(no_recent.recent_grid.is_none());
+
+        // Very short clamped panel omits Recent instead of overflowing footer.
+        let tiny = pinned_home_layout((620.0, 320.0), true);
+        assert!(tiny.recent_grid.is_none());
+        assert!(tiny.grid.y + tiny.grid.h <= footer_rect((620.0, 320.0)).y);
     }
 }

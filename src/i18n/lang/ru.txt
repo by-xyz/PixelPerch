@@ -774,3 +774,12 @@ Search apps, files, settings...	Поиск приложений, файлов, �
 Best match	Лучшее совпадение
 Settings & Windows tools	Параметры и инструменты Windows
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ Навигация · Enter Открыть · Ctrl+Enter Показать папку · Esc Очистить
+Back	Назад
+Loading apps…	Загрузка приложений…
+No pinned apps yet	Закреплённых приложений пока нет
+No recent items	Нет недавних элементов
+Open file location	Открыть расположение файла
+Pin	Закрепить
+Pin to Start	Закрепить в меню «Пуск»
+Unpin	Открепить
+Unpin from Start	Открепить от меню «Пуск»

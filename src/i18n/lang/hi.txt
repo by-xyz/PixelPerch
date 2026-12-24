@@ -774,3 +774,12 @@ Search apps, files, settings...	ऐप्स, फ़ाइलें, सेट�
 Best match	सर्वश्रेष्ठ मिलान
 Settings & Windows tools	सेटिंग्स और Windows टूल
 ↑↓ Navigate · Enter Open · Ctrl+Enter Show folder · Esc Clear	↑↓ नेविगेट करें · Enter खोलें · Ctrl+Enter फ़ोल्डर दिखाएँ · Esc साफ़ करें
+Back	वापस
+Loading apps…	ऐप लोड हो रहे हैं…
+No pinned apps yet	अभी कोई ऐप पिन नहीं है
+No recent items	कोई हालिया आइटम नहीं
+Open file location	फ़ाइल स्थान खोलें
+Pin	पिन करें
+Pin to Start	स्टार्ट में पिन करें
+Unpin	अनपिन करें
+Unpin from Start	स्टार्ट से अनपिन करें
